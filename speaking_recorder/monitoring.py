@@ -123,15 +123,35 @@ class Monitor:
 
     @property
     def latency_ms(self) -> int:
-        """Estimated software latency (excludes USB/ADC/DAC hardware), incl. the tuner."""
+        """Estimated software latency (excludes USB/ADC/DAC hardware), incl. the tuner.
+        VER1's tuner delay is fixed. VER2/VER3 (Classic) delay the voice by m .. P + m
+        frames (P = the voice's period), about P/2 + m on average: half the live period is
+        added; while no pitch is detected only m is known (see latency_is_minimum)."""
         if self.using_native:
             info = self.native.info()
-            tuner = 1000 * info.tuner_latency_frames / info.sample_rate if self.autotune else 0
-            return round(info.estimate_ms + tuner)
+            frames, _ = self._tuner_frames(info)
+            return round(info.estimate_ms + 1000 * frames / info.sample_rate)
         try:
             return round(sum(self.stream.latency) * 1000)
         except Exception:
             return 0
+
+    @property
+    def latency_is_minimum(self) -> bool:
+        """True when latency_ms is only a floor (VER2/VER3 with no voice detected yet)."""
+        return self.using_native and self._tuner_frames(self.native.info())[1]
+
+    def _tuner_frames(self, info):
+        """(average tuner delay in frames, whether the voice period was unknown)."""
+        if not self.autotune:
+            return 0, False
+        frames = info.tuner_latency_frames
+        if self.version == 1:
+            return frames, False
+        detected = self.native.pitch()[0]
+        if detected > 0:
+            return frames + info.sample_rate / detected / 2, False
+        return frames, True
 
     def notes_in_use(self):
         """Key the tuner snaps to (major tonic), -1 = chromatic, None = tuner off."""

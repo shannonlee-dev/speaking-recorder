@@ -224,6 +224,31 @@ class NativeMonitorPathTests(unittest.TestCase):
         monitor.stop()
         self.assertFalse(native.running)
 
+    def test_classic_latency_counts_half_the_voice_period(self):
+        """VER2/VER3 (Classic) delay the voice by m .. P + m frames, about P/2 + m on average:
+        the estimate adds half the live voice's period, and is only a floor without one."""
+        native = FakeNative()
+        info = native.info
+        native.info = lambda: type("Info", (), dict(vars(type(info())), tuner_latency_frames=8))()
+        monitor = Monitor(DuplexAudio(), native)
+        monitor.start(0, 3)
+        native.pitch = lambda: (98.0, 98.0, 0.9)  # P = 489.8 frames at 48 kHz
+        monitor.set_autotune(1, None, 2)
+        self.assertEqual(monitor.latency_ms, 21)  # 16 + (8 + 244.9) / 48
+        self.assertFalse(monitor.latency_is_minimum)
+        native.pitch = lambda: (0.0, 0.0, 0.0)  # not singing: only the fixed part is known
+        self.assertEqual(monitor.latency_ms, 16)  # 16 + 8 / 48
+        self.assertTrue(monitor.latency_is_minimum)
+        monitor.set_autotune(1, None, 1)  # VER1: fixed delay, unchanged figure
+        native.info = info
+        native.pitch = lambda: (98.0, 98.0, 0.9)
+        self.assertEqual(monitor.latency_ms, 19)  # 16 + 144 / 48
+        self.assertFalse(monitor.latency_is_minimum)
+        monitor.set_autotune(0, None, 2)  # tuning off: no tuner delay
+        self.assertEqual(monitor.latency_ms, 16)
+        self.assertFalse(monitor.latency_is_minimum)
+        monitor.stop()
+
     def test_version_reaches_native_and_portaudio(self):
         from unittest.mock import patch
 

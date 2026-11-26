@@ -274,7 +274,8 @@ class RecorderApp:
             (f"{TUNE_NAMES[self.autotune_version]} 듣는 중" if self.autotune_level
              else "내 목소리 듣는 중")
             + f" · {path}"
-            + (f" · 지연 약 {latency} ms (추정)" if latency else "")
+            + (f" · 지연 {'최소' if self.monitor.latency_is_minimum else '약'} {latency} ms (추정)"
+               if latency else "")
             + " · 오인페 Direct Monitor는 꺼 주세요"
         )
 

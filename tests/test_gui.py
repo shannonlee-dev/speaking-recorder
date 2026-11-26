@@ -816,6 +816,7 @@ class ModeTests(unittest.TestCase):
             song.refresh_outputs()  # buttons disabled: the shortcuts do nothing
         self.root.event_generate("<Control-KeyPress-y>")
         self.root.update()
+        self.assertEqual(song.autotune_version, 1)  # Ctrl+Y would have picked VER2
         self.assertEqual(song.autotune_level, 0)
         self.assertFalse(song.monitor_on)
         song.shutdown()
@@ -849,6 +850,8 @@ class ModeTests(unittest.TestCase):
         song.toggle_listen(2)
         self.assertTrue(song.view.monitor_status.get().startswith("VER2 아이돌 듣는 중 · "),
                         song.view.monitor_status.get())
+        # Classic: 16 ms buffers + (144 + half of 196 Hz's 244.9-frame period) / 48 kHz.
+        self.assertIn("지연 약 22 ms", song.view.monitor_status.get())
 
         def stage_texts():
             canvas = song.view.canvas
@@ -862,7 +865,11 @@ class ModeTests(unittest.TestCase):
         self.wait_for(lambda: "V E R 3 · H I P H O P   M A X" in stage_texts())
         song.toggle_listen(1)
         self.assertTrue(song.view.monitor_status.get().startswith("하드튠 듣는 중 · "))
+        self.assertIn("지연 약 19 ms", song.view.monitor_status.get())  # VER1: unchanged
         self.wait_for(lambda: "H A R D   T U N E" in stage_texts())
+        song.monitor.native.pitch = lambda: (0.0, 0.0, 0.0)  # silent: the period is unknown
+        song.toggle_listen(2)
+        self.assertIn("지연 최소 19 ms", song.view.monitor_status.get())
         song.shutdown()
 
     def test_tuned_take_badge_is_generic(self):
