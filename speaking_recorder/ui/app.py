@@ -25,6 +25,11 @@ from ..windows import (
 from .song_view import LISTEN_OFF, SongView
 from .view import RecorderView
 
+# What the status line and dialogs call each Auto-Tune version; VER1 keeps its old name.
+TUNE_NAMES = {autotune.VER1: "하드튠", autotune.VER2: "VER2 아이돌", autotune.VER3: "VER3 힙합"}
+# Ctrl+T / Ctrl+Y / Ctrl+U pick VER1 / VER2 / VER3.
+VERSION_SHORTCUTS = {"t": autotune.VER1, "y": autotune.VER2, "u": autotune.VER3}
+
 
 class RecorderApp:
     def __init__(self, root, audio, mode: Mode = ENGLISH):
@@ -54,8 +59,10 @@ class RecorderApp:
         self.monitor_on = False
         # Song mode: pitch correction for live monitoring and for the saved take.
         self.autotune_ready = mode is SONG and autotune.available()
+        self.autotune_version = autotune.VER1  # the one version shown ON/MAX (or last chosen)
         self.autotune_level = autotune.OFF
         self.tune_take = autotune.OFF
+        self.tune_version_take = autotune.VER1
         self.autotune_key = None  # (tonic, minor) chosen to match the beat; None = automatic
         self.take_key = None
         self.tune_events = queue.Queue()
@@ -106,7 +113,7 @@ class RecorderApp:
         # Windows Tk에서 0x8은 NumLock이다. Alt 비트만 검사한다.
         if event.state & 0x20000:  # AltGr 및 Ctrl+Alt 조합은 가로채지 않는다.
             return None
-        key = {82: "r", 83: "s", 80: "p", 79: "o", 84: "t"}.get(
+        key = {82: "r", 83: "s", 80: "p", 79: "o", 84: "t", 89: "y", 85: "u"}.get(
             event.keycode, event.keysym.lower()
         )
         return self.run_shortcut(key)
@@ -119,9 +126,10 @@ class RecorderApp:
             button = self.shortcut_buttons[action]
             if str(button.cget("state")) != "disabled":
                 button.invoke()
-        elif action == "t" and self.monitor is not None:
-            if str(self.view.listen_button.cget("state")) != "disabled":
-                self.toggle_listen()
+        elif action in VERSION_SHORTCUTS and self.monitor is not None:
+            version = VERSION_SHORTCUTS[action]
+            if str(self.view.listen_buttons[version].cget("state")) != "disabled":
+                self.toggle_listen(version)
         elif action == "F1":
             self.show_shortcuts()
         elif action == "Escape":
@@ -140,7 +148,8 @@ class RecorderApp:
             "Ctrl+P  최근 파일 재생\n"
             "Esc  재생 중지 (녹음은 계속)\n"
             "Ctrl+O  저장 폴더 열기\n"
-            + ("Ctrl+T  하드튠 듣기 OFF → ON → MAX\n" if self.monitor is not None else "")
+            + ("Ctrl+T/Y/U  오토튠 VER1/VER2/VER3 OFF → ON → MAX\n"
+               if self.monitor is not None else "")
             + "F5  마이크 새로 고침\n"
             "F1  단축키 안내\n\n"
             "Tab / Shift+Tab  다음 / 이전 항목\n"
@@ -188,7 +197,8 @@ class RecorderApp:
                 button.configure(state="normal" if enabled else "disabled")
         if self.monitor is not None:
             ready = self.state != "loading" and bool(self.outputs)
-            self.view.set_listen(self.autotune_level, self.monitor_on, ready)
+            self.view.set_listen(self.autotune_version, self.autotune_level, self.monitor_on,
+                                 ready)
             # Switching output restarts the engine, which would cut a take fed by it.
             self.view.monitor_output.configure(state="readonly" if ready and idle else "disabled")
             self.view.set_key(self.autotune_key, self.autotune_ready and self.state != "tuning")
@@ -261,7 +271,8 @@ class RecorderApp:
         latency = self.monitor.latency_ms
         path = "저지연 엔진" if self.monitor.using_native else f"{self.monitor.rate:,} Hz"
         self.view.monitor_status.set(
-            ("하드튠 듣는 중" if self.autotune_level else "내 목소리 듣는 중")
+            (f"{TUNE_NAMES[self.autotune_version]} 듣는 중" if self.autotune_level
+             else "내 목소리 듣는 중")
             + f" · {path}"
             + (f" · 지연 약 {latency} ms (추정)" if latency else "")
             + " · 오인페 Direct Monitor는 꺼 주세요"
@@ -275,24 +286,29 @@ class RecorderApp:
                 self.reset_tune_level()
                 self.update_buttons()
 
-    def toggle_listen(self):
-        """The one listen button: OFF -> ON -> MAX. ON/MAX play the hard-tuned voice in the
+    def toggle_listen(self, version: int = autotune.VER1):
+        """Listen button of one Auto-Tune version (VER1 hard tune, VER2 idol, VER3 hip-hop).
+        Pressing another version (or any while all are OFF) switches to it at ON; pressing the
+        version that is on steps ON -> MAX -> OFF. ON/MAX play the tuned voice in the
         headphones; OFF leaves the dry voice to the interface's Direct Monitor. Without the
-        hard-tune DLL it only switches plain listening on and off."""
+        tuner DLL it only switches plain listening on and off."""
         from tkinter import messagebox
 
         if self.monitor is None:
             return
+        same = version == self.autotune_version
         if self.autotune_ready:
-            level = (self.autotune_level + 1) % 3
+            level = (self.autotune_level + 1) % 3 if same and self.autotune_level else autotune.ON
             try:
-                self.monitor.set_autotune(level, self.autotune_key)
+                self.monitor.set_autotune(level, self.autotune_key, version)
             except OSError as exc:
-                messagebox.showerror("하드튠 시작 실패", str(exc), parent=self.root)
+                messagebox.showerror(f"{TUNE_NAMES[version]} 시작 실패", str(exc),
+                                     parent=self.root)
                 return
             listen = level != autotune.OFF
         else:
-            level, listen = autotune.OFF, not self.monitor_on
+            level, listen = autotune.OFF, not (self.monitor_on and same)
+        self.autotune_version = version
         self.autotune_level = level
         if listen != self.monitor_on:
             self.toggle_monitor()
@@ -304,12 +320,13 @@ class RecorderApp:
 
     def reset_tune_level(self):
         """Listening stopped on its own: show OFF, as nothing tuned is heard any more.
-        A take already recording keeps the level it started with (tune_take)."""
+        The version stays chosen. A take already recording keeps the version and level it
+        started with (tune_version_take, tune_take)."""
         if self.autotune_level == autotune.OFF:
             return
         self.autotune_level = autotune.OFF
         try:
-            self.monitor.set_autotune(autotune.OFF, self.autotune_key)
+            self.monitor.set_autotune(autotune.OFF, self.autotune_key, self.autotune_version)
         except OSError:
             pass
 
@@ -317,27 +334,27 @@ class RecorderApp:
         from tkinter import messagebox
 
         try:
-            self.monitor.set_autotune(self.autotune_level, key)
+            self.monitor.set_autotune(self.autotune_level, key, self.autotune_version)
         except OSError as exc:
-            messagebox.showerror("하드튠 키 변경 실패", str(exc), parent=self.root)
+            messagebox.showerror("오토튠 키 변경 실패", str(exc), parent=self.root)
             return
         self.autotune_key = key
         self.update_buttons()
 
-    def begin_tuning(self, path, level, key):
+    def begin_tuning(self, path, level, key, version=autotune.VER1):
         self.state = "tuning"
-        self.view.status.set("하드튠 적용 중…")
+        self.view.status.set(f"{TUNE_NAMES[version]} 적용 중…")
         self.update_buttons()
         events = self.tune_events
 
         def work():
             try:
-                autotune.apply_to_take(path, level, key)
+                autotune.apply_to_take(path, level=level, key=key, version=version)
                 events.put((path, None))
             except Exception as exc:
                 events.put((path, str(exc)))
 
-        threading.Thread(target=work, name="Hard Tune take", daemon=False).start()
+        threading.Thread(target=work, name="Auto-Tune take", daemon=False).start()
 
     def set_monitor_volume(self, value):
         percent = int(float(value))
@@ -371,6 +388,7 @@ class RecorderApp:
         self.state = "starting"
         self.started = None
         self.tune_take = self.autotune_level
+        self.tune_version_take = self.autotune_version
         self.take_key = self.autotune_key
         self.view.timer.set("00:00")
         self.view.status.set("마이크 여는 중…")
@@ -443,11 +461,12 @@ class RecorderApp:
             pass
         else:
             self.state = "idle"
+            name = TUNE_NAMES[self.tune_version_take]  # no new take starts while tuning
             if error:
-                self.view.status.set("하드튠 실패 · 원본 그대로 저장됨")
-                self.show_warning("하드튠 적용 실패", f"원본 녹음은 그대로 남아 있습니다.\n{path}\n{error}")
+                self.view.status.set(f"{name} 실패 · 원본 그대로 저장됨")
+                self.show_warning(f"{name} 적용 실패", f"원본 녹음은 그대로 남아 있습니다.\n{path}\n{error}")
             else:
-                self.view.status.set("하드튠 적용 완료")
+                self.view.status.set(f"{name} 적용 완료")
             self.update_buttons()
             self.view.library.refresh()
         if self.monitor is not None:
@@ -501,7 +520,7 @@ class RecorderApp:
         self.update_buttons()
         if self.tune_take and result.path is not None and not discard and not result.error \
                 and not self.close_mode:
-            self.begin_tuning(result.path, self.tune_take, self.take_key)
+            self.begin_tuning(result.path, self.tune_take, self.take_key, self.tune_version_take)
             return
         if result.error:
             self.close_mode = None

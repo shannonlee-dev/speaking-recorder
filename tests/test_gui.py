@@ -341,6 +341,7 @@ class ModeTests(unittest.TestCase):
     def setUp(self):
         import tkinter as tk
 
+        self.addCleanup(self.collect)  # registered first, so it runs last
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.folder = Path(self.temp.name)
@@ -383,6 +384,11 @@ class ModeTests(unittest.TestCase):
             root.destroy()
         except Exception:
             pass
+
+    def collect(self):
+        # Collect Tk cycles on the owning thread; a worker thread's GC would crash Tcl.
+        self.__dict__.pop("root", None)
+        gc.collect()
 
     def test_launcher_click_hands_over_chosen_mode_and_cleans_up(self):
         from speaking_recorder.modes import ENGLISH, SONG
@@ -482,7 +488,7 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(song.view.monitor_output.get(), "Headphones")
         song.toggle_listen()  # the one listen button
         self.assertTrue(song.monitor_on and audio.duplex.active)
-        self.assertEqual(song.view.listen_button.cget("text"), "ON")
+        self.assertEqual(song.view.listen_buttons[1].cget("text"), "ON")
         song.start()
         while song.state != "recording" and time.monotonic() < deadline + 5:
             self.root.update()
@@ -500,7 +506,7 @@ class ModeTests(unittest.TestCase):
         self.assertFalse(song.monitor_on)
         self.assertIn("중단", song.view.monitor_status.get())
         self.assertEqual(song.autotune_level, 0)
-        self.assertEqual(song.view.listen_button.cget("text"), "OFF")
+        self.assertEqual(song.view.listen_buttons[1].cget("text"), "OFF")
         song.shutdown()
 
     def test_song_stage_disc_records_and_takes_play_on_tap(self):
@@ -553,19 +559,19 @@ class ModeTests(unittest.TestCase):
         from test_monitoring import FakeNative
 
         self.give_headphones(song, FakeNative(exclusive=False))
-        self.assertEqual(song.view.listen_button.cget("text"), "OFF")
+        self.assertEqual(song.view.listen_buttons[1].cget("text"), "OFF")
         self.root.deiconify()
         self.root.focus_force()
         self.root.update()
         self.root.event_generate("<Control-KeyPress-t>")
         self.root.update()
         self.assertEqual(song.autotune_level, 1)
-        self.assertEqual(song.view.listen_button.cget("text"), "ON")
+        self.assertEqual(song.view.listen_buttons[1].cget("text"), "ON")
         self.assertTrue(song.monitor_on, "ON must start listening")
         self.root.event_generate("<Control-KeyPress-t>")
         self.root.update()
         self.assertEqual(song.autotune_level, 2)
-        self.assertEqual(song.view.listen_button.cget("text"), "MAX")
+        self.assertEqual(song.view.listen_buttons[1].cget("text"), "MAX")
         self.assertEqual(song.monitor.autotune, 2)
         view = song.view
         self.assertEqual(view.key_box.get(), "자동")
@@ -596,7 +602,7 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(song.view.status.get(), "하드튠 적용 완료")
         song.toggle_listen()
         self.assertEqual(song.autotune_level, 0)
-        self.assertEqual(song.view.listen_button.cget("text"), "OFF")
+        self.assertEqual(song.view.listen_buttons[1].cget("text"), "OFF")
         self.assertFalse(song.monitor_on, "OFF stops listening")
         song.shutdown()
 
@@ -660,7 +666,7 @@ class ModeTests(unittest.TestCase):
         self.assertFalse(view.pitch_live)
         idle_texts = [view.pitch_canvas.itemcget(i, "text") for i in view.pitch_canvas.find_all()
                       if view.pitch_canvas.type(i) == "text"]
-        self.assertTrue(any("하드튠 듣기" in t for t in idle_texts), idle_texts)
+        self.assertTrue(any("오토튠을 켜면" in t for t in idle_texts), idle_texts)
         native = FakeNative()
         native.pitch = lambda: (198.0, 196.0, 0.95)  # G3, 18 cents sharp
         self.give_headphones(song, native)
@@ -706,7 +712,7 @@ class ModeTests(unittest.TestCase):
             song.toggle_listen()
         self.assertEqual(song.autotune_level, 0)
         self.assertFalse(song.monitor_on)
-        self.assertEqual(song.view.listen_button.cget("text"), "OFF")
+        self.assertEqual(song.view.listen_buttons[1].cget("text"), "OFF")
         self.assertTrue(self.errors)
         song.shutdown()
 
@@ -734,8 +740,8 @@ class ModeTests(unittest.TestCase):
             song.refresh_outputs()
         self.assertFalse(song.monitor_on)
         self.assertEqual(song.autotune_level, 0)
-        self.assertEqual(song.view.listen_button.cget("text"), "OFF")
-        self.assertEqual(str(song.view.listen_button.cget("state")), "disabled")
+        self.assertEqual(song.view.listen_buttons[1].cget("text"), "OFF")
+        self.assertEqual(str(song.view.listen_buttons[1].cget("state")), "disabled")
         song.shutdown()
 
     def test_failed_restart_after_device_change_shows_off(self):
@@ -749,7 +755,141 @@ class ModeTests(unittest.TestCase):
             song.restart_monitor()
         self.assertFalse(song.monitor_on)
         self.assertEqual(song.autotune_level, 0)
-        self.assertEqual(song.view.listen_button.cget("text"), "OFF")
+        self.assertEqual(song.view.listen_buttons[1].cget("text"), "OFF")
+        song.shutdown()
+
+    def button_texts(self, song):
+        return {n: song.view.listen_buttons[n].cget("text") for n in (1, 2, 3)}
+
+    def test_versions_are_mutually_exclusive(self):
+        from test_monitoring import FakeNative
+
+        song = self.song_app()
+        self.assertTrue(song.autotune_ready)
+        native = FakeNative()
+        self.give_headphones(song, native)
+        labels = {w.cget("text") for w in song.view.listen_buttons[1].master.winfo_children()
+                  if w.winfo_class() == "Label"}
+        self.assertTrue({"오토튠 VER1", "VER2", "VER3"} <= labels, labels)
+        self.assertEqual(self.button_texts(song), {1: "OFF", 2: "OFF", 3: "OFF"})
+        song.toggle_listen(2)
+        self.assertEqual(self.button_texts(song), {1: "OFF", 2: "ON", 3: "OFF"})
+        self.assertEqual(song.monitor.version, 2)
+        self.assertIn(("tune", 1, None, 2), native.calls)
+        self.assertTrue(song.monitor_on)
+        song.toggle_listen(3)
+        self.assertEqual(self.button_texts(song), {1: "OFF", 2: "OFF", 3: "ON"})
+        self.assertEqual((song.monitor.version, song.monitor.autotune), (3, 1))
+        self.assertTrue(song.monitor_on)
+        song.toggle_listen(3)
+        self.assertEqual(self.button_texts(song), {1: "OFF", 2: "OFF", 3: "MAX"})
+        self.assertEqual(song.monitor.autotune, 2)
+        song.toggle_listen(3)
+        self.assertEqual(self.button_texts(song), {1: "OFF", 2: "OFF", 3: "OFF"})
+        self.assertFalse(song.monitor_on)
+        song.toggle_listen(1)  # VER1 still steps OFF -> ON from any other version
+        self.assertEqual(self.button_texts(song), {1: "ON", 2: "OFF", 3: "OFF"})
+        self.assertEqual(song.monitor.version, 1)
+        song.shutdown()
+
+    def test_ctrl_y_and_u_pick_versions(self):
+        from test_monitoring import FakeNative
+
+        song = self.song_app()
+        self.give_headphones(song, FakeNative())
+        self.root.deiconify()
+        self.root.focus_force()
+        self.root.update()
+        self.root.event_generate("<Control-KeyPress-y>")
+        self.root.update()
+        self.assertEqual((song.autotune_version, song.autotune_level), (2, 1))
+        self.root.event_generate("<Control-KeyPress-u>")
+        self.root.update()
+        self.assertEqual((song.autotune_version, song.autotune_level), (3, 1))
+        self.root.event_generate("<Control-KeyPress-u>")
+        self.root.update()
+        self.assertEqual((song.autotune_version, song.autotune_level), (3, 2))
+        self.root.event_generate("<Control-KeyPress-t>")
+        self.root.update()
+        self.assertEqual((song.autotune_version, song.autotune_level), (1, 1))
+        with patch.object(ui_app, "output_choices", return_value=([], -1)):
+            song.refresh_outputs()  # buttons disabled: the shortcuts do nothing
+        self.root.event_generate("<Control-KeyPress-y>")
+        self.root.update()
+        self.assertEqual(song.autotune_level, 0)
+        self.assertFalse(song.monitor_on)
+        song.shutdown()
+
+    def test_take_keeps_version_it_started_with(self):
+        from test_monitoring import FakeNative
+
+        song = self.song_app()
+        self.give_headphones(song, FakeNative(exclusive=False))
+        song.toggle_listen(3)
+        song.toggle_listen(3)  # VER3 MAX
+        with patch("speaking_recorder.autotune.apply_to_take") as apply:
+            song.start()
+            self.wait_for(lambda: song.state == "recording")
+            song.toggle_listen(2)  # switching mid-take changes only what is heard
+            self.assertEqual((song.autotune_version, song.autotune_level), (2, 1))
+            song.stop()
+            self.wait_for(lambda: apply.called and song.state == "idle")
+        args = apply.call_args
+        self.assertEqual(args.args[0], song.last_file)
+        self.assertEqual((args.kwargs["version"], args.kwargs["level"]), (3, 2))
+        self.assertEqual(song.view.status.get(), "VER3 힙합 적용 완료")
+        song.shutdown()
+
+    def test_stage_and_status_name_the_version(self):
+        from test_monitoring import FakeNative
+
+        song = self.song_app()
+        self.give_headphones(song, FakeNative())
+        self.root.deiconify()
+        song.toggle_listen(2)
+        self.assertTrue(song.view.monitor_status.get().startswith("VER2 아이돌 듣는 중 · "),
+                        song.view.monitor_status.get())
+
+        def stage_texts():
+            canvas = song.view.canvas
+            return [canvas.itemcget(i, "text") for i in canvas.find_all()
+                    if canvas.type(i) == "text"]
+
+        self.wait_for(lambda: "V E R 2 · I D O L" in stage_texts())
+        song.toggle_listen(3)
+        song.toggle_listen(3)
+        self.assertTrue(song.view.monitor_status.get().startswith("VER3 힙합 듣는 중 · "))
+        self.wait_for(lambda: "V E R 3 · H I P H O P   M A X" in stage_texts())
+        song.toggle_listen(1)
+        self.assertTrue(song.view.monitor_status.get().startswith("하드튠 듣는 중 · "))
+        self.wait_for(lambda: "H A R D   T U N E" in stage_texts())
+        song.shutdown()
+
+    def test_tuned_take_badge_is_generic(self):
+        import wave
+
+        song = self.song_app()
+        day = song.folder / "2026-11-26"
+        (day / ".raw").mkdir(parents=True)
+        for path in (day / "take.wav", day / ".raw" / "take.wav"):
+            with wave.open(str(path), "wb") as audio:
+                audio.setnchannels(1)
+                audio.setsampwidth(2)
+                audio.setframerate(48000)
+                audio.writeframes(b"\0\0" * 4800)
+        takes = song.view.library
+        takes.refresh()
+        self.wait_for(lambda: takes.records)
+
+        def texts(widget):
+            found = [widget.cget("text")] if widget.winfo_class() == "Label" else []
+            for child in widget.winfo_children():
+                found += texts(child)
+            return found
+
+        row = " ".join(texts(takes.rows))
+        self.assertIn("튠", row)
+        self.assertNotIn("하드튠", row)
         song.shutdown()
 
 

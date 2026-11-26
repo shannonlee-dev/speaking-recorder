@@ -28,12 +28,16 @@ PANEL = "#19191c"
 RAISED = "#232327"
 MUTED = _hex_mix(IVORY, INK, 0.55)
 FAINT = _hex_mix(IVORY, INK, 0.78)
-VIOLET = "#8f6bd8"  # Hard Tune: the one "electronic" accent on the stage
-HOT = "#e0457b"     # Hard Tune MAX
+VIOLET = "#8f6bd8"  # Auto-Tune ON: the one "electronic" accent on the stage
+HOT = "#e0457b"     # Auto-Tune MAX
 FRAME_MS = 30
 PITCH_POINTS = 80  # 4 s of history at the controller's 50 ms poll
 ROW_MIN = 20       # px per semitone row (before DPI scale); sets how many rows fit
 LISTEN_OFF = "OFF · 원래 목소리는 오인페 Direct Monitor로"
+# Auto-Tune versions (autotune.VER1..VER3): the label beside each button and the stage title.
+VERSION_LABELS = {1: "오토튠 VER1", 2: "VER2", 3: "VER3"}
+STAGE_TITLES = {1: "H A R D   T U N E", 2: "V E R 2 · I D O L", 3: "V E R 3 · H I P H O P"}
+PITCH_TARGETS = {1: "하드튠", 2: "VER2 아이돌", 3: "VER3 힙합"}
 
 
 class _Action:
@@ -112,32 +116,27 @@ class SongView:
         tk.Label(top, text="마이크", bg=INK, fg=MUTED,
                  font=self.fonts["small"]).pack(side="right", padx=(0, 8))
 
-        # Bottom: hear yourself, hard-tuned. The dry voice comes from the interface's
-        # Direct Monitor, so one button both picks the tune level and turns listening on.
+        # Bottom: hear yourself, auto-tuned. The dry voice comes from the interface's
+        # Direct Monitor, so each version's button both picks the tune level and turns
+        # listening on. Only one version is on at a time.
         bar = tk.Frame(stage, bg=PANEL, padx=20, pady=14)
         bar.pack(side="bottom", fill="x", padx=24, pady=(0, 24))
         line = tk.Frame(bar, bg=PANEL)
         line.pack(fill="x")
-        tk.Label(line, text="하드튠 듣기", bg=PANEL, fg=IVORY,
-                 font=("맑은 고딕", 10, "bold")).pack(side="left")
-        self.listen_button = tk.Button(
-            line, command=actions["toggle_listen"], relief="flat", bd=0, padx=12, pady=3,
-            cursor="hand2", font=("Segoe UI", 9, "bold"), disabledforeground=FAINT,
-        )
-        self.listen_button.pack(side="left", padx=(12, 0))
+        self.listen_buttons = {}
+        for version, label in VERSION_LABELS.items():
+            tk.Label(line, text=label, bg=PANEL, fg=IVORY, font=("맑은 고딕", 10, "bold")).pack(
+                side="left", padx=(0 if version == 1 else 14, 0))
+            button = tk.Button(
+                line, command=lambda v=version: actions["toggle_listen"](v), relief="flat",
+                bd=0, width=4, padx=6, pady=3, cursor="hand2", font=("Segoe UI", 9, "bold"),
+                disabledforeground=FAINT,
+            )
+            button.pack(side="left", padx=(8, 0))
+            self.listen_buttons[version] = button
+        self.autotune_version = 1
         self.autotune_level = 0
-        self.monitor_volume_text = tk.Label(line, text="100%", width=5, anchor="e", bg=PANEL,
-                                            fg=IVORY, font=("Segoe UI", 9))
-        self.monitor_volume_text.pack(side="right")
-        self.monitor_volume = tk.Scale(
-            line, from_=0, to=150, orient="horizontal", showvalue=False,
-            command=actions["monitor_volume"], bg=PANEL, troughcolor=RAISED,
-            activebackground=GOLD, highlightthickness=0, bd=0, sliderrelief="flat",
-            sliderlength=16, width=6, cursor="hand2", length=round(120 * self.scale),
-        )
-        self.monitor_volume.set(100)
-        self.monitor_volume.pack(side="right", padx=(12, 4))
-        # Beat key for Hard Tune: automatic, or the key/scale of the beat.
+        # Beat key for the tuner: automatic, or the key/scale of the beat.
         keys = tk.Frame(bar, bg=PANEL)
         keys.pack(fill="x", pady=(10, 0))
         tk.Label(keys, text="비트 키", bg=PANEL, fg=MUTED, font=self.fonts["small"]).pack(side="left")
@@ -155,6 +154,22 @@ class SongView:
         self._key_action = actions["key_changed"]
         for box in (self.key_box, self.scale_box):
             box.bind("<<ComboboxSelected>>", lambda event: self._key_action(self.selected_key()))
+        # Headphone volume: its own row, so the three version buttons keep their room.
+        volume = tk.Frame(bar, bg=PANEL)
+        volume.pack(fill="x", pady=(10, 0))
+        tk.Label(volume, text="듣기 음량", bg=PANEL, fg=MUTED,
+                 font=self.fonts["small"]).pack(side="left")
+        self.monitor_volume_text = tk.Label(volume, text="100%", width=5, anchor="e", bg=PANEL,
+                                            fg=IVORY, font=("Segoe UI", 9))
+        self.monitor_volume_text.pack(side="right")
+        self.monitor_volume = tk.Scale(
+            volume, from_=0, to=150, orient="horizontal", showvalue=False,
+            command=actions["monitor_volume"], bg=PANEL, troughcolor=RAISED,
+            activebackground=GOLD, highlightthickness=0, bd=0, sliderrelief="flat",
+            sliderlength=16, width=6, cursor="hand2",
+        )
+        self.monitor_volume.set(100)
+        self.monitor_volume.pack(side="left", fill="x", expand=True, padx=(10, 4))
         second = tk.Frame(bar, bg=PANEL)
         second.pack(fill="x", pady=(10, 0))
         self.monitor_status = tk.StringVar(value=LISTEN_OFF)
@@ -165,9 +180,9 @@ class SongView:
         self.monitor_output.pack(side="right")
         self.monitor_output.bind("<<ComboboxSelected>>",
                                  lambda event: actions["monitor_output_changed"]())
-        self.set_listen(0, False, False)
+        self.set_listen(1, 0, False, False)
 
-        # Pitch: the note being sung right now, and where Hard Tune puts it.
+        # Pitch: the note being sung right now, and where the tuner puts it.
         # Its own column between the stage and the takes, full height: more notes fit.
         pitch_column = tk.Frame(body, bg=INK, pady=22)
         pitch_column.grid(row=0, column=1, sticky="nsew", padx=(0, 12))
@@ -232,20 +247,23 @@ class SongView:
                          padx=10, pady=3, cursor="hand2", font=("Segoe UI", 10),
                          disabledforeground=FAINT)
 
-    # The listen button the controller drives.
-    def set_listen(self, level: int, listening: bool, enabled: bool) -> None:
-        """OFF / ON / MAX hard-tune level; level 0 while listening = plain listening
-        (only when the hard-tune DLL is missing)."""
-        self.autotune_level = level
-        plain = listening and not level
-        color = GOLD if plain else {0: RAISED, 1: VIOLET, 2: HOT}[level]
-        self.listen_button.configure(
-            text="ON" if plain else {0: "OFF", 1: "ON", 2: "MAX"}[level],
-            bg=color,
-            fg=INK if plain else IVORY,
-            activebackground=_hex_mix(color, IVORY, 0.25) if level or plain else FAINT,
-            state="normal" if enabled else "disabled",
-        )
+    # The listen buttons the controller drives.
+    def set_listen(self, version: int, level: int, listening: bool, enabled: bool) -> None:
+        """Version ``version`` at OFF / ON / MAX; the other versions show OFF. Level 0 while
+        listening = plain listening (only when the tuner DLL is missing)."""
+        self.autotune_version, self.autotune_level = version, level
+        for number, button in self.listen_buttons.items():
+            mine = number == version
+            plain = mine and listening and not level
+            shown = level if mine else 0
+            color = GOLD if plain else {0: RAISED, 1: VIOLET, 2: HOT}[shown]
+            button.configure(
+                text="ON" if plain else {0: "OFF", 1: "ON", 2: "MAX"}[shown],
+                bg=color,
+                fg=INK if plain else IVORY,
+                activebackground=_hex_mix(color, IVORY, 0.25) if shown or plain else FAINT,
+                state="normal" if enabled else "disabled",
+            )
 
     def selected_key(self):
         index = self.key_box.current()
@@ -272,7 +290,9 @@ class SongView:
         elif major_tonic is None:
             self.key_hint.set("")
         elif major_tonic < 0:
-            self.key_hint.set("반음 단위" if self.autotune_level == 1 else "키 듣는 중…")
+            # VER2/VER3 never detect a key: automatic is always chromatic for them.
+            chromatic = self.autotune_level == 1 or self.autotune_version != 1
+            self.key_hint.set("반음 단위" if chromatic else "키 듣는 중…")
         else:
             self.key_hint.set("감지: " + notes_name(major_tonic))
 
@@ -345,7 +365,7 @@ class SongView:
         x = 20 * s
         c.create_text(x, 30 * s, anchor="w", text="Pitch", fill=IVORY, font=self.fonts["title"])
         if not self.pitch_live:
-            c.create_text(w / 2, h / 2, text="하드튠 듣기를 켜면\n지금 부르는 음이 여기 보여요",
+            c.create_text(w / 2, h / 2, text="오토튠을 켜면\n지금 부르는 음이 여기 보여요",
                           fill=MUTED, font=self.fonts["body"], justify="center")
             return
         tuned = self.autotune_level != 0
@@ -362,7 +382,8 @@ class SongView:
             c.create_text(x, 128 * s, anchor="w", text=f"{now['cents']:+d}센트  ·  {now['advice']}",
                           fill=tone if fresh else FAINT, font=self.fonts["small"])
             if tuned and self.pitch_target is not None:
-                c.create_text(x, 152 * s, anchor="w", text=f"→ 하드튠: {self.pitch_target['label']}",
+                target = PITCH_TARGETS[self.autotune_version]
+                c.create_text(x, 152 * s, anchor="w", text=f"→ {target}: {self.pitch_target['label']}",
                               fill=accent if fresh else FAINT, font=("맑은 고딕", 10, "bold"))
         else:
             c.create_text(x, 100 * s, anchor="w", text="소리를 내 보세요", fill=MUTED,
@@ -401,7 +422,7 @@ class SongView:
         def px(i):
             return x1 - (len(points) - 1 - i) * step
 
-        # Target: where Hard Tune puts the voice (a faint guide when it is off).
+        # Target: where the tuner puts the voice (a faint guide when it is off).
         for i in range(1, len(points)):
             a, b = points[i - 1][1], points[i][1]
             if a is not None and a == b:
@@ -455,7 +476,7 @@ class SongView:
         else:
             c.create_oval(cx - 4 * s, cy - 4 * s, cx + 4 * s, cy + 4 * s, fill=INK, outline="")
         if self.autotune_level:
-            text = "H A R D   T U N E" + ("   M A X" if self.autotune_level == 2 else "")
+            text = STAGE_TITLES[self.autotune_version] + ("   M A X" if self.autotune_level == 2 else "")
             c.create_text(cx, cy - r - 22 * s, text=text,
                           fill=HOT if self.autotune_level == 2 else VIOLET, font=self.fonts["kicker"])
         label = "탭해서 멈추기" if recording else ("탭해서 녹음" if ready else self.status.get())
@@ -597,7 +618,7 @@ class SongTakes:
                      anchor="w", bg=bg, fg=GOLD if playing else IVORY,
                      font=self.fonts["body"]).pack(fill="x")
             seconds = int(record.seconds)
-            badge = "   ·   하드튠" if is_tuned(record.path) else ""
+            badge = "   ·   튠" if is_tuned(record.path) else ""
             tk.Label(info, text=f"{when:%H:%M}   ·   {seconds // 60:02d}:{seconds % 60:02d}{badge}",
                      anchor="w", bg=bg, fg=MUTED, font=("Segoe UI", 9)).pack(fill="x")
             delete = tk.Label(row, text="✕", bg=bg, fg=FAINT, font=("Segoe UI", 10),
