@@ -79,6 +79,40 @@ class NoteNameTests(unittest.TestCase):
         self.assertIsNone(autotune.describe_pitch(0))
 
 
+class _OldLib:
+    """Stand-in for an older ta_autotune.dll (version 5): no engine-selection symbols."""
+
+    MISSING = ("ta_set_engine", "ta_set_classic", "ta_monitor_set_engine", "ta_monitor_set_classic")
+
+    def __getattr__(self, name):
+        if name in self.MISSING:
+            raise AttributeError(f"function '{name}' not found")
+        fn = _Fn(5 if name == "ta_version" else 0)
+        setattr(self, name, fn)
+        return fn
+
+
+class _Fn:
+    def __init__(self, result):
+        self.result = result
+
+    def __call__(self, *args):
+        return self.result
+
+
+class OldDllTests(unittest.TestCase):
+    def test_older_dll_is_unavailable_not_a_crash(self):
+        """A DLL without the new symbols makes song mode fall back instead of raising."""
+        from unittest.mock import patch
+
+        with patch.object(autotune, "_lib", None), patch.object(autotune.sys, "platform", "win32"), \
+                patch.object(autotune.ctypes, "CDLL", return_value=_OldLib()):
+            self.assertFalse(autotune.available())
+            self.assertIsNone(autotune._lib)
+            with self.assertRaises(OSError):
+                autotune._load()
+
+
 @unittest.skipUnless(sys.platform == "win32", "native Windows DLL")
 class AutoTuneTests(unittest.TestCase):
     def test_dll_loads_with_fixed_latency(self):

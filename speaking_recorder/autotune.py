@@ -124,6 +124,10 @@ def _load():
             raise OSError("하드튠은 Windows에서만 사용할 수 있습니다.")
         lib = ctypes.CDLL(str(_dll_path()))
         lib.ta_version.restype = ctypes.c_int
+        # Version first: an older DLL lacks symbols declared below (AttributeError, which
+        # available() would not catch) - it must read as "unavailable" instead.
+        if lib.ta_version() != 6:
+            raise OSError("하드튠 엔진 버전이 맞지 않습니다.")
         lib.ta_create.argtypes = [ctypes.c_double]
         lib.ta_create.restype = ctypes.c_void_p
         lib.ta_destroy.argtypes = [ctypes.c_void_p]
@@ -149,8 +153,6 @@ def _load():
         lib.ta_monitor_read.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         lib.ta_monitor_pitch.argtypes = [ctypes.POINTER(ctypes.c_float)] * 3
         lib.ta_state.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_float)] * 3
-        if lib.ta_version() != 6:
-            raise OSError("하드튠 엔진 버전이 맞지 않습니다.")
         _lib = lib
     return _lib
 
