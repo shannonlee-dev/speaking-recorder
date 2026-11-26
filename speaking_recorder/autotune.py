@@ -21,6 +21,14 @@ RAW_FOLDER = ".raw"
 # voice jumps in bigger, more mechanical steps (the hard trap-vocal sound).
 OFF, ON, MAX = 0, 1, 2
 LABELS = {OFF: "OFF", ON: "ON", MAX: "MAX"}
+# Versions: VER1 = the original hard tune; VER2 (idol) and VER3 (hip-hop) use the Classic engine.
+VER1, VER2, VER3 = 1, 2, 3
+PRESETS = {
+    (VER2, ON): dict(retune_ms=35.0, humanize=30.0, flex=30.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
+    (VER2, MAX): dict(retune_ms=20.0, humanize=20.0, flex=20.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
+    (VER3, ON): dict(retune_ms=5.0, humanize=0.0, flex=0.0, hysteresis_cents=3.0, eps=0.10, ignore_vibrato=0),
+    (VER3, MAX): dict(retune_ms=0.0, humanize=0.0, flex=0.0, hysteresis_cents=3.0, eps=0.10, ignore_vibrato=0),
+}
 NOTE_NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
 
 
@@ -91,6 +99,18 @@ def notes_name(major_tonic: int) -> str:
 _lib = None
 
 
+class _ClassicParams(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_float) for name in
+                ("retune_ms", "humanize", "flex", "hysteresis_cents", "eps")] + [
+        ("ignore_vibrato", ctypes.c_int32)]
+
+
+def _classic(version: int, level: int):
+    """ctypes params for a Classic version/level, or None when no preset applies."""
+    preset = PRESETS.get((version, level))
+    return _ClassicParams(**preset) if preset else None
+
+
 def _dll_path() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys._MEIPASS) / "native" / "ta_autotune.dll"
@@ -120,12 +140,16 @@ def _load():
                                          ctypes.c_char_p, ctypes.c_int32]
         lib.ta_monitor_set_gain.argtypes = [ctypes.c_float]
         lib.ta_monitor_set_tune.argtypes = [ctypes.c_int32, ctypes.c_int32, ctypes.c_int32]
+        lib.ta_set_engine.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+        lib.ta_set_classic.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ClassicParams)]
+        lib.ta_monitor_set_engine.argtypes = [ctypes.c_int32]
+        lib.ta_monitor_set_classic.argtypes = [ctypes.POINTER(_ClassicParams)]
         lib.ta_monitor_peak.restype = ctypes.c_float
         lib.ta_monitor_get_info.argtypes = [ctypes.c_void_p]
         lib.ta_monitor_read.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         lib.ta_monitor_pitch.argtypes = [ctypes.POINTER(ctypes.c_float)] * 3
         lib.ta_state.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_float)] * 3
-        if lib.ta_version() != 5:
+        if lib.ta_version() != 6:
             raise OSError("하드튠 엔진 버전이 맞지 않습니다.")
         _lib = lib
     return _lib
@@ -142,12 +166,17 @@ def available() -> bool:
 class AutoTune:
     """One stream's pitch-correction state. Not thread-safe; one caller at a time."""
 
-    def __init__(self, rate: int, level: int = ON, key=None, live: bool = True):
+    def __init__(self, rate: int, level: int = ON, key=None, live: bool = True,
+                 version: int = VER1):
         self._lib = _load()
         # Live: ~11 ms look-ahead. Files: ~21 ms, slightly cleaner (delay is irrelevant).
         self._handle = self._lib.ta_create_ex(float(rate), 1 if live else 0)
         if not self._handle:
             raise OSError(f"하드튠을 {rate} Hz로 시작할 수 없습니다.")
+        self._lib.ta_set_engine(self._handle, 0 if version == VER1 else 1)
+        params = _classic(version, level)
+        if params is not None:
+            self._lib.ta_set_classic(self._handle, ctypes.byref(params))
         self._lib.ta_set_strength(self._handle, 1.0 if level == MAX else 0.0)
         if key is not None:
             self._lib.ta_set_key(self._handle, key[0], int(key[1]))
@@ -187,14 +216,14 @@ class AutoTune:
 
 
 def tune_file(source: Path, destination: Path, level: int = ON, key=None,
-              chunk: int = 1 << 16) -> None:
+              chunk: int = 1 << 16, version: int = VER1) -> None:
     """Tune a mono 16-bit WAV; output is time-aligned with the input (latency removed)."""
     with wave.open(str(source), "rb") as reader:
         if reader.getnchannels() != 1 or reader.getsampwidth() != 2:
             raise ValueError("모노 16-bit WAV만 하드튠할 수 있습니다.")
         rate = reader.getframerate()
         total = reader.getnframes()
-        tuner = AutoTune(rate, level, key, live=False)
+        tuner = AutoTune(rate, level, key, live=False, version=version)
         try:
             with wave.open(str(destination), "wb") as writer:
                 writer.setnchannels(1)
@@ -220,13 +249,13 @@ def tune_file(source: Path, destination: Path, level: int = ON, key=None,
             raise OSError("하드튠 결과 길이가 원본과 다릅니다.")
 
 
-def apply_to_take(path: Path, level: int = ON, key=None) -> Path:
+def apply_to_take(path: Path, level: int = ON, key=None, version: int = VER1) -> Path:
     """Replace a take with its tuned version; return where the raw original was kept."""
     temp = path.with_name(path.name + ".tuning")
     raw_dir = path.parent / RAW_FOLDER
     raw = raw_dir / path.name
     try:
-        tune_file(path, temp, level, key)
+        tune_file(path, temp, level, key, version=version)
         raw_dir.mkdir(exist_ok=True)
         os.replace(path, raw)
     except BaseException:
@@ -286,7 +315,12 @@ class NativeMonitor:
     def set_gain(self, gain: float) -> None:
         self._lib.ta_monitor_set_gain(gain)
 
-    def set_tune(self, level: int, key) -> None:
+    def set_tune(self, level: int, key, version: int = VER1) -> None:
+        # Engine, preset and tune go out together: the DLL re-snaps VER1 if they arrive alone.
+        self._lib.ta_monitor_set_engine(0 if version == VER1 else 1)
+        params = _classic(version, level)
+        if params is not None:
+            self._lib.ta_monitor_set_classic(ctypes.byref(params))
         tonic, minor = key if key is not None else (-1, False)
         self._lib.ta_monitor_set_tune(level, tonic, int(minor))
 

@@ -176,8 +176,8 @@ class FakeNative:
     def set_gain(self, gain):
         self.calls.append(("gain", gain))
 
-    def set_tune(self, level, key):
-        self.calls.append(("tune", level, key))
+    def set_tune(self, level, key, version=1):
+        self.calls.append(("tune", level, key, version))
 
     def key(self):
         return 0
@@ -214,7 +214,7 @@ class NativeMonitorPathTests(unittest.TestCase):
         monitor.gain = 0.3
         monitor.set_autotune(2, (9, True))
         self.assertIn(("gain", 0.3), native.calls)
-        self.assertIn(("tune", 2, (9, True)), native.calls)
+        self.assertIn(("tune", 2, (9, True), 1), native.calls)
         self.assertEqual(monitor.latency_ms, 19)  # 16 ms buffers + 3.0 ms tuner
         self.assertEqual(monitor.notes_in_use(), 0)
         self.assertEqual(monitor.pitch(), (196.0, 196.0, 0.95))
@@ -223,6 +223,30 @@ class NativeMonitorPathTests(unittest.TestCase):
         self.assertFalse(monitor.active)
         monitor.stop()
         self.assertFalse(native.running)
+
+    def test_version_reaches_native_and_portaudio(self):
+        from unittest.mock import patch
+
+        native = FakeNative()
+        monitor = Monitor(DuplexAudio(), native)
+        monitor.start(0, 3)
+        monitor.set_autotune(2, None, 3)
+        self.assertEqual(native.calls[-1], ("tune", 2, None, 3))
+        self.assertEqual(monitor.version, 3)
+        monitor.start(0, 3)  # restart re-sends level, key and version
+        self.assertEqual(native.calls[-1], ("tune", 2, None, 3))
+        monitor.stop()
+
+        monitor = Monitor(DuplexAudio(), FakeNative(fail=True))
+        monitor.start(0, 3)
+        with patch("speaking_recorder.autotune.AutoTune") as tuner:
+            monitor.set_autotune(2, (9, True), 3)
+            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3)
+            tuner.reset_mock()
+            monitor.stop()
+            monitor.start(0, 3)
+            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3)
+        monitor.stop()
 
     def test_falls_back_to_portaudio_when_native_fails(self):
         audio = DuplexAudio()

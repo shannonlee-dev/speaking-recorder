@@ -39,6 +39,29 @@ def measure_hz(path, start=0.6, seconds=0.6):
     return RATE * (len(crossings) - 1) / (crossings[-1] - crossings[0])
 
 
+def cents_spread(path, start=1.0, seconds=1.8, window=0.05, hop=0.025):
+    """Std-dev (cents) of autocorrelation pitch over short windows of a voiced WAV."""
+    with wave.open(str(path), "rb") as r:
+        r.setpos(int(start * RATE))
+        data = r.readframes(int(seconds * RATE))
+    x = struct.unpack(f"<{len(data) // 2}h", data)
+    size, step = int(window * RATE), int(hop * RATE)
+    lo, hi = int(RATE / 300), int(RATE / 150)
+    pitches = []
+    for begin in range(0, len(x) - size - hi, step):
+        frame = x[begin:begin + size + hi]
+        best = max(range(lo, hi), key=lambda lag: sum(frame[i] * frame[i + lag] for i in range(0, size, 2)))
+        # parabolic refinement
+        def corr(lag):
+            return sum(frame[i] * frame[i + lag] for i in range(0, size, 2))
+        a, b, c = corr(best - 1), corr(best), corr(best + 1)
+        denom = a - 2 * b + c
+        lag = best + (0.5 * (a - c) / denom if denom else 0)
+        pitches.append(1200 * math.log2(RATE / lag / 220))
+    mean = sum(pitches) / len(pitches)
+    return math.sqrt(sum((p - mean) ** 2 for p in pitches) / len(pitches))
+
+
 class NoteNameTests(unittest.TestCase):
     def test_korean_octave_names_and_tuning_advice(self):
         def hz(midi, cents=0):
@@ -65,6 +88,45 @@ class AutoTuneTests(unittest.TestCase):
         self.assertEqual(autotune.AutoTune(RATE, live=False).latency, 1024)  # files: cleaner
         self.assertEqual(len(tuner.process(bytes(960))), 960)
         tuner.close()
+
+    def test_dll_is_version_6(self):
+        self.assertEqual(autotune._load().ta_version(), 6)
+
+    def test_ver1_take_matches_previous_engine(self):
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            write_tone(folder / "a.wav", 226.0)
+            autotune.tune_file(folder / "a.wav", folder / "default.wav")
+            lib = autotune._load()
+            calls = []
+            real = lib.ta_set_engine
+            with patch.object(lib, "ta_set_engine", side_effect=lambda *a: (calls.append(a[1]), real(*a))[1]):
+                autotune.tune_file(folder / "a.wav", folder / "ver1.wav", version=autotune.VER1)
+            self.assertEqual(calls, [0])  # VER1 selects the original engine
+            self.assertEqual((folder / "default.wav").read_bytes(), (folder / "ver1.wav").read_bytes())
+
+    def test_ver3_max_snaps_and_ver2_keeps_vibrato(self):
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = folder / "vib.wav"
+            seconds, phase = 3.0, 0.0
+            samples = []
+            for i in range(int(RATE * seconds)):
+                t = i / RATE
+                hz = 220 * 2 ** (40 / 1200 * math.sin(2 * math.pi * 5.5 * t))
+                phase += 2 * math.pi * hz / RATE
+                samples.append(int(6000 * math.sin(phase)))
+            with wave.open(str(source), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(RATE)
+                w.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+            autotune.tune_file(source, folder / "v3.wav", autotune.MAX, version=autotune.VER3)
+            autotune.tune_file(source, folder / "v2.wav", autotune.ON, version=autotune.VER2)
+            self.assertLess(cents_spread(folder / "v3.wav"), 5)
+            self.assertGreater(cents_spread(folder / "v2.wav"), 15)
 
     def test_take_is_tuned_aligned_and_original_kept(self):
         with TemporaryDirectory() as temp:

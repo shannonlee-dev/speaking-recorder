@@ -99,6 +99,7 @@ class Monitor:
         self.rate = 0
         self.route = None
         self.autotune = 0  # 0 off, 1 on, 2 max (see autotune.py)
+        self.version = 1   # autotune.VER1/VER2/VER3
         self.key = None    # (tonic, minor) from the beat, or None = automatic
         self.tuner = None  # replaced atomically; the callback reads it once per block
         self._peak = 0
@@ -178,7 +179,7 @@ class Monitor:
                 self._timeouts = self.native.info().wait_timeouts
                 self.rate, self.route = self.native.info().sample_rate, (source, output)
                 self.native.set_gain(self._gain)
-                self.set_autotune(self.autotune, self.key)
+                self.set_autotune(self.autotune, self.key, self.version)
                 return
         hosts = self.audio.query_hostapis()
         out_info = devices[output]
@@ -228,7 +229,7 @@ class Monitor:
                 continue
             self.stream, self.rate, self.route = stream, rate, (source, output)
             try:
-                self.set_autotune(self.autotune, self.key)
+                self.set_autotune(self.autotune, self.key, self.version)
             except Exception:
                 self.stop()  # never leave the untuned voice playing behind a failed start
                 raise
@@ -238,18 +239,18 @@ class Monitor:
             "확인하세요.\n" + "\n".join(failures)
         )
 
-    def set_autotune(self, level: int, key=None) -> None:
+    def set_autotune(self, level: int, key=None, version: int = 1) -> None:
         """Set live pitch correction level and key; adds the tuner's fixed delay while on.
         On failure the previous level and key stay in effect."""
         if self.using_native:
-            self.native.set_tune(level, key)
+            self.native.set_tune(level, key, version)
         elif level and self.stream is not None:
             from .autotune import AutoTune
 
-            self.tuner = AutoTune(self.rate, level, key)
+            self.tuner = AutoTune(self.rate, level, key, version=version)
         else:
             self.tuner = None
-        self.autotune, self.key = level, key
+        self.autotune, self.key, self.version = level, key, version
 
     def stop(self) -> None:
         if self.using_native:
