@@ -22,7 +22,7 @@ from ..windows import (
     settings_file,
     stop_playback,
 )
-from .song_view import SongView
+from .song_view import LISTEN_OFF, SongView
 from .view import RecorderView
 
 
@@ -71,10 +71,9 @@ class RecorderApp:
         }
         if self.monitor is not None:
             actions.update(
-                toggle_monitor=self.toggle_monitor,
+                toggle_listen=self.toggle_listen,
                 monitor_output_changed=self.restart_monitor,
                 monitor_volume=self.set_monitor_volume,
-                toggle_autotune=self.toggle_autotune,
                 key_changed=self.key_changed,
             )
         view = SongView if mode is SONG else RecorderView
@@ -107,7 +106,7 @@ class RecorderApp:
         # Windows Tk에서 0x8은 NumLock이다. Alt 비트만 검사한다.
         if event.state & 0x20000:  # AltGr 및 Ctrl+Alt 조합은 가로채지 않는다.
             return None
-        key = {82: "r", 83: "s", 80: "p", 79: "o", 77: "m", 84: "t"}.get(
+        key = {82: "r", 83: "s", 80: "p", 79: "o", 84: "t"}.get(
             event.keycode, event.keysym.lower()
         )
         return self.run_shortcut(key)
@@ -120,12 +119,9 @@ class RecorderApp:
             button = self.shortcut_buttons[action]
             if str(button.cget("state")) != "disabled":
                 button.invoke()
-        elif action == "m" and self.monitor is not None:
-            if self.view.monitor_button.cget("state") != "disabled":
-                self.toggle_monitor()
         elif action == "t" and self.monitor is not None:
-            if self.autotune_ready:
-                self.toggle_autotune()
+            if str(self.view.listen_button.cget("state")) != "disabled":
+                self.toggle_listen()
         elif action == "F1":
             self.show_shortcuts()
         elif action == "Escape":
@@ -144,8 +140,7 @@ class RecorderApp:
             "Ctrl+P  최근 파일 재생\n"
             "Esc  재생 중지 (녹음은 계속)\n"
             "Ctrl+O  저장 폴더 열기\n"
-            + ("Ctrl+M  라이브 모니터링 켜기/끄기\n" if self.monitor is not None else "")
-            + ("Ctrl+T  하드튠 OFF → ON → MAX\n" if self.monitor is not None else "")
+            + ("Ctrl+T  하드튠 듣기 OFF → ON → MAX\n" if self.monitor is not None else "")
             + "F5  마이크 새로 고침\n"
             "F1  단축키 안내\n\n"
             "Tab / Shift+Tab  다음 / 이전 항목\n"
@@ -193,10 +188,9 @@ class RecorderApp:
                 button.configure(state="normal" if enabled else "disabled")
         if self.monitor is not None:
             ready = self.state != "loading" and bool(self.outputs)
-            self.view.set_monitor(self.monitor_on, ready)
+            self.view.set_listen(self.autotune_level, self.monitor_on, ready)
             # Switching output restarts the engine, which would cut a take fed by it.
             self.view.monitor_output.configure(state="readonly" if ready and idle else "disabled")
-            self.view.set_autotune(self.autotune_level, self.autotune_ready)
             self.view.set_key(self.autotune_key, self.autotune_ready and self.state != "tuning")
 
     def mic_changed(self):
@@ -227,6 +221,7 @@ class RecorderApp:
             self.view.monitor_output.set("")
             if self.monitor_on:
                 self.toggle_monitor()
+            self.reset_tune_level()
         self.update_buttons()
 
     def toggle_monitor(self):
@@ -240,7 +235,7 @@ class RecorderApp:
                 self.monitor.gain = 0.0  # keep capturing for the take; just go silent
             else:
                 self.monitor.stop()
-            self.view.monitor_status.set("모니터링 꺼짐")
+            self.view.monitor_status.set(LISTEN_OFF)
         else:
             mic, out = self.view.mic.current(), self.view.monitor_output.current()
             if mic < 0 or out < 0:
@@ -248,7 +243,7 @@ class RecorderApp:
             if self.recording_via_monitor and self.state != "idle" and self.monitor.active:
                 self.monitor.gain = self.view.monitor_volume.get() / 100  # un-mute the same engine
                 self.monitor_on = True
-                self.view.monitor_status.set(f"내 목소리를 듣는 중 · 지연 약 {self.monitor.latency_ms} ms (추정)")
+                self.show_monitor_status()
                 self.update_buttons()
                 return
             try:
@@ -266,29 +261,57 @@ class RecorderApp:
         latency = self.monitor.latency_ms
         path = "저지연 엔진" if self.monitor.using_native else f"{self.monitor.rate:,} Hz"
         self.view.monitor_status.set(
-            f"내 목소리를 듣는 중 · {path}" + (f" · 지연 약 {latency} ms (추정)" if latency else "")
+            ("하드튠 듣는 중" if self.autotune_level else "내 목소리 듣는 중")
+            + f" · {path}"
+            + (f" · 지연 약 {latency} ms (추정)" if latency else "")
+            + " · 오인페 Direct Monitor는 꺼 주세요"
         )
 
     def restart_monitor(self):
         if self.monitor_on:
             self.toggle_monitor()
             self.toggle_monitor()
+            if not self.monitor_on:
+                self.reset_tune_level()
+                self.update_buttons()
 
-    def toggle_autotune(self):
+    def toggle_listen(self):
+        """The one listen button: OFF -> ON -> MAX. ON/MAX play the hard-tuned voice in the
+        headphones; OFF leaves the dry voice to the interface's Direct Monitor. Without the
+        hard-tune DLL it only switches plain listening on and off."""
         from tkinter import messagebox
 
-        if not self.autotune_ready:
+        if self.monitor is None:
             return
-        level = (self.autotune_level + 1) % 3  # OFF -> ON -> MAX -> OFF
-        try:
-            self.monitor.set_autotune(level, self.autotune_key)
-        except OSError as exc:
-            messagebox.showerror("하드튠 시작 실패", str(exc), parent=self.root)
-            return
+        if self.autotune_ready:
+            level = (self.autotune_level + 1) % 3
+            try:
+                self.monitor.set_autotune(level, self.autotune_key)
+            except OSError as exc:
+                messagebox.showerror("하드튠 시작 실패", str(exc), parent=self.root)
+                return
+            listen = level != autotune.OFF
+        else:
+            level, listen = autotune.OFF, not self.monitor_on
         self.autotune_level = level
-        if self.monitor_on:
+        if listen != self.monitor_on:
+            self.toggle_monitor()
+        if listen and not self.monitor_on:  # could not start: nothing is heard
+            self.reset_tune_level()
+        elif self.monitor_on:
             self.show_monitor_status()  # the tuner's delay changes the total
         self.update_buttons()
+
+    def reset_tune_level(self):
+        """Listening stopped on its own: show OFF, as nothing tuned is heard any more.
+        A take already recording keeps the level it started with (tune_take)."""
+        if self.autotune_level == autotune.OFF:
+            return
+        self.autotune_level = autotune.OFF
+        try:
+            self.monitor.set_autotune(autotune.OFF, self.autotune_key)
+        except OSError:
+            pass
 
     def key_changed(self, key):
         from tkinter import messagebox
@@ -431,12 +454,13 @@ class RecorderApp:
             if self.monitor_on and not self.monitor.active:
                 self.monitor.stop()
                 self.monitor_on = False
+                self.reset_tune_level()
                 self.view.monitor_status.set("모니터링이 중단됐어요 · 장치 연결을 확인하세요")
                 self.update_buttons()
             self.view.show_level(self.monitor.take_peak() if self.monitor_on else 0.0)
             self.view.show_notes_in_use(self.monitor.notes_in_use() if self.monitor_on else None)
-            listening = self.monitor_on or (self.recording_via_monitor and self.monitor.active)
-            self.view.show_pitch(self.monitor.pitch() if listening else None)
+            # Pitch only while the button is ON/MAX, even if a muted engine still feeds a take.
+            self.view.show_pitch(self.monitor.pitch() if self.monitor_on else None)
         if self.state == "recording" and self.started is not None:
             seconds = int(time.monotonic() - self.started)
             self.view.timer.set(f"{seconds // 60:02d}:{seconds % 60:02d}")

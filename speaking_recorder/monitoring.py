@@ -227,7 +227,11 @@ class Monitor:
                 failures.append(f"{rate}Hz: {exc}")
                 continue
             self.stream, self.rate, self.route = stream, rate, (source, output)
-            self.set_autotune(self.autotune, self.key)
+            try:
+                self.set_autotune(self.autotune, self.key)
+            except Exception:
+                self.stop()  # never leave the untuned voice playing behind a failed start
+                raise
             return
         raise RuntimeError(
             "모니터링을 시작할 수 없습니다. 출력 장치를 바꾸거나 다른 앱의 사용 여부를 "
@@ -235,8 +239,8 @@ class Monitor:
         )
 
     def set_autotune(self, level: int, key=None) -> None:
-        """Set live pitch correction level and key; adds the tuner's fixed delay while on."""
-        self.autotune, self.key = level, key
+        """Set live pitch correction level and key; adds the tuner's fixed delay while on.
+        On failure the previous level and key stay in effect."""
         if self.using_native:
             self.native.set_tune(level, key)
         elif level and self.stream is not None:
@@ -245,6 +249,7 @@ class Monitor:
             self.tuner = AutoTune(self.rate, level, key)
         else:
             self.tuner = None
+        self.autotune, self.key = level, key
 
     def stop(self) -> None:
         if self.using_native:

@@ -102,6 +102,31 @@ class MonitoringTests(unittest.TestCase):
         monitor.stop()
         self.assertFalse(monitor.active)
 
+    def test_start_stops_the_stream_when_the_tuner_cannot_be_built(self):
+        from unittest.mock import patch
+
+        audio = DuplexAudio()
+        monitor = Monitor(audio)
+        monitor.autotune = 1
+        with patch("speaking_recorder.autotune.AutoTune", side_effect=OSError("rate rejected")):
+            with self.assertRaises(OSError):
+                monitor.start(0, 3)
+        _, stream = audio.opened[-1]
+        self.assertFalse(stream.active, "no untuned voice may keep playing")
+        self.assertFalse(monitor.active)
+
+    def test_failed_tune_change_keeps_the_previous_level(self):
+        from unittest.mock import patch
+
+        monitor = Monitor(DuplexAudio())
+        monitor.start(0, 3)
+        with patch("speaking_recorder.autotune.AutoTune", side_effect=OSError("rate rejected")):
+            with self.assertRaises(OSError):
+                monitor.set_autotune(2, (9, True))
+        self.assertEqual(monitor.autotune, 0)
+        self.assertIsNone(monitor.key)
+        monitor.stop()
+
     def test_start_reports_every_failed_rate(self):
         monitor = Monitor(DuplexAudio(fail_rates={48000, 44100}))
         with self.assertRaises(RuntimeError) as caught:
