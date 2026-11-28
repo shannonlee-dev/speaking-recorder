@@ -58,8 +58,8 @@ def measure_hz(path, start=0.6, seconds=0.6):
     return RATE * (len(crossings) - 1) / (crossings[-1] - crossings[0])
 
 
-def cents_spread(path, start=1.0, seconds=1.8, window=0.05, hop=0.025):
-    """Std-dev (cents) of autocorrelation pitch over short windows of a voiced WAV."""
+def cents_track(path, start=1.0, seconds=1.8, window=0.05, hop=0.025):
+    """Autocorrelation pitch (cents re A3) over short windows of a voiced WAV."""
     with wave.open(str(path), "rb") as r:
         r.setpos(int(start * RATE))
         data = r.readframes(int(seconds * RATE))
@@ -77,8 +77,28 @@ def cents_spread(path, start=1.0, seconds=1.8, window=0.05, hop=0.025):
         denom = a - 2 * b + c
         lag = best + (0.5 * (a - c) / denom if denom else 0)
         pitches.append(1200 * math.log2(RATE / lag / 220))
+    return pitches
+
+
+def cents_spread(path, **kw):
+    """Std-dev (cents) of autocorrelation pitch over short windows of a voiced WAV."""
+    pitches = cents_track(path, **kw)
     mean = sum(pitches) / len(pitches)
     return math.sqrt(sum((p - mean) ** 2 for p in pitches) / len(pitches))
+
+
+def write_vibrato(path, centre_cents, depth_cents, seconds=3.0, rate_hz=5.5, amplitude=6000):
+    """Harmonic tone around A3 + centre_cents with +-depth_cents sine vibrato."""
+    phase, samples = 0.0, []
+    for i in range(int(RATE * seconds)):
+        t = i / RATE
+        phase += 2 * math.pi * 220 * 2 ** ((centre_cents + depth_cents * math.sin(2 * math.pi * rate_hz * t)) / 1200) / RATE
+        samples.append(int(amplitude * sum(math.sin(k * phase) / k for k in range(1, 9)) / 2))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(struct.pack(f"<{len(samples)}h", *samples))
 
 
 class NoteNameTests(unittest.TestCase):
@@ -306,7 +326,14 @@ class AutoTuneTests(unittest.TestCase):
                     self.assertGreater(max(map(abs, out[total:])), 33)  # a real tail (> -60 dBFS), not padding
 
     def test_ver1_and_ver2_unchanged(self):
-        """VER1/VER2 takes are byte-identical to the version-6 DLL (engines 0/1 untouched)."""
+        """VER1 takes are byte-identical to the version-6 DLL (engine 0 untouched); VER2 still tunes.
+
+        VER2 is no longer compared byte-for-byte: the 2026-11-28 DLL fixed "ignore vibrato"
+        flipping notes on wide (+-60c) off-centre vibrato (trap-autotune "fix: VER2
+        ignore-vibrato no longer flips on wide off-centre vibrato"), which deliberately
+        changes VER2 output. VER2 must still pull a 20c-sharp tone onto A3 and keep a
+        +-60c vibrato sung 20c sharp centred on A3 (the version-6 DLL left it ~30c sharp).
+        """
         import ctypes
         import shutil
         from unittest.mock import patch
@@ -328,17 +355,28 @@ class AutoTuneTests(unittest.TestCase):
                 old.ta_version.restype = ctypes.c_int
                 self.assertEqual(old.ta_version(), 6)
                 autotune._bind(old)
-                cases = [(autotune.VER1, autotune.ON), (autotune.VER1, autotune.MAX),
-                         (autotune.VER2, autotune.ON), (autotune.VER2, autotune.MAX)]
-                for version, level in cases:
-                    with self.subTest(version=version, level=level):
+                for level in (autotune.ON, autotune.MAX):
+                    with self.subTest(version=autotune.VER1, level=level):
                         new_out, old_out = folder / "new.wav", folder / "old.wav"
-                        autotune.tune_file(source, new_out, level, version=version)
+                        autotune.tune_file(source, new_out, level, version=autotune.VER1)
                         with patch.object(autotune, "_lib", old):
-                            autotune.tune_file(source, old_out, level, version=version)
+                            autotune.tune_file(source, old_out, level, version=autotune.VER1)
                         self.assertEqual(new_out.read_bytes(), old_out.read_bytes())
             finally:
                 _ctypes.FreeLibrary(old._handle)  # so the temporary copy can be deleted
+
+            sharp, wide = folder / "sharp.wav", folder / "wide.wav"
+            write_tone(sharp, 220 * 2 ** (20 / 1200))
+            write_vibrato(wide, 20, 60)
+            for level in (autotune.ON, autotune.MAX):
+                with self.subTest(version=autotune.VER2, level=level):
+                    out = folder / "v2.wav"
+                    autotune.tune_file(sharp, out, level, version=autotune.VER2)
+                    self.assertNotEqual(out.read_bytes(), sharp.read_bytes())
+                    self.assertLess(abs(1200 * math.log2(measure_hz(out) / 220)), 3)  # on A3, not +20c
+                    autotune.tune_file(wide, out, level, version=autotune.VER2)
+                    track = cents_track(out)
+                    self.assertLess(abs(sum(track) / len(track)), 10)  # vibrato centred on A3
 
     def test_ver1_take_matches_previous_engine(self):
         from unittest.mock import patch
