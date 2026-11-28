@@ -202,6 +202,24 @@ class FakeNative:
         return self.captured.pop(0) if self.captured else b""
 
 
+class _RecordingLib:
+    """Stands in for the loaded DLL under autotune.NativeMonitor; records every C call."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        if not name.startswith("ta_"):
+            raise AttributeError(name)
+
+        def call(*args):
+            self.calls.append((name,) + args)
+            return 1 if name == "ta_monitor_start" else 0
+
+        setattr(self, name, call)
+        return call
+
+
 class NativeMonitorPathTests(unittest.TestCase):
     def test_native_engine_is_preferred_and_controlled(self):
         native = FakeNative()
@@ -266,11 +284,37 @@ class NativeMonitorPathTests(unittest.TestCase):
         monitor.start(0, 3)
         with patch("speaking_recorder.autotune.AutoTune") as tuner:
             monitor.set_autotune(2, (9, True), 3)
-            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3)
+            # A fresh mode3 tuner here restarts its AutoLevel: start it at the target level.
+            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0)
             tuner.reset_mock()
             monitor.stop()
             monitor.start(0, 3)
-            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3)
+            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0)
+            tuner.reset_mock()
+            monitor.set_autotune(1, None, 2)
+            tuner.assert_called_once_with(monitor.rate, 1, None, version=2)
+        monitor.stop()
+
+    def test_ver3_selects_mode3_engine_without_classic_preset(self):
+        """VER3 = mode3 (engine 2, presets inside the DLL); VER2 still sends its Classic preset."""
+        from unittest.mock import patch
+
+        from speaking_recorder import autotune
+
+        lib = _RecordingLib()
+        with patch.object(autotune, "_load", return_value=lib):
+            native = autotune.NativeMonitor()
+        monitor = Monitor(DuplexAudio(), native)
+        monitor.start(0, 3)
+        self.assertTrue(monitor.using_native)
+        del lib.calls[:]
+        monitor.set_autotune(2, (9, True), 3)
+        self.assertEqual(lib.calls, [("ta_monitor_set_engine", 2), ("ta_monitor_set_tune", 2, 9, 1)])
+        del lib.calls[:]
+        monitor.set_autotune(1, None, 2)
+        self.assertEqual([c[0] for c in lib.calls],
+                         ["ta_monitor_set_engine", "ta_monitor_set_classic", "ta_monitor_set_tune"])
+        self.assertEqual(lib.calls[0], ("ta_monitor_set_engine", 1))
         monitor.stop()
 
     def test_falls_back_to_portaudio_when_native_fails(self):

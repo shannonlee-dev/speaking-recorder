@@ -29,6 +29,25 @@ def write_tone(path, hz, seconds=1.5, amplitude=6000):
     return frames
 
 
+def write_voice(path, seconds=1.0, hz=226.0, amplitude=22000):
+    """Voice-like test take: harmonic tone with vibrato and a fast attack, loud enough to
+    drive the limiter, cut off at full level so the reverb has something to ring out."""
+    frames = int(RATE * seconds)
+    phase, samples = 0.0, []
+    for i in range(frames):
+        t = i / RATE
+        phase += 2 * math.pi * hz * 2 ** (30 / 1200 * math.sin(2 * math.pi * 5.5 * t)) / RATE
+        envelope = min(1.0, t / 0.03)
+        value = sum(math.sin(k * phase) / k for k in range(1, 7)) / 1.6
+        samples.append(int(amplitude * envelope * max(-1.0, min(1.0, value))))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(struct.pack(f"<{frames}h", *samples))
+    return frames
+
+
 def measure_hz(path, start=0.6, seconds=0.6):
     """Zero-crossing frequency of a pure tone (linear-interpolated crossings)."""
     with wave.open(str(path), "rb") as r:
@@ -80,14 +99,22 @@ class NoteNameTests(unittest.TestCase):
 
 
 class _OldLib:
-    """Stand-in for an older ta_autotune.dll (version 5): no engine-selection symbols."""
+    """Stand-in for an older ta_autotune.dll: version 5 lacks engine selection, version 6
+    lacks the mode3 level calls."""
 
-    MISSING = ("ta_set_engine", "ta_set_classic", "ta_monitor_set_engine", "ta_monitor_set_classic")
+    MISSING = {
+        5: ("ta_set_engine", "ta_set_classic", "ta_monitor_set_engine", "ta_monitor_set_classic",
+            "ta_set_level", "ta_set_level_hint"),
+        6: ("ta_set_level", "ta_set_level_hint"),
+    }
+
+    def __init__(self, version=5):
+        self.version = version
 
     def __getattr__(self, name):
-        if name in self.MISSING:
+        if name in self.MISSING[self.version]:
             raise AttributeError(f"function '{name}' not found")
-        fn = _Fn(5 if name == "ta_version" else 0)
+        fn = _Fn(self.version if name == "ta_version" else 0)
         setattr(self, name, fn)
         return fn
 
@@ -105,12 +132,54 @@ class OldDllTests(unittest.TestCase):
         """A DLL without the new symbols makes song mode fall back instead of raising."""
         from unittest.mock import patch
 
-        with patch.object(autotune, "_lib", None), patch.object(autotune.sys, "platform", "win32"), \
-                patch.object(autotune.ctypes, "CDLL", return_value=_OldLib()):
-            self.assertFalse(autotune.available())
-            self.assertIsNone(autotune._lib)
-            with self.assertRaises(OSError):
-                autotune._load()
+        for version in (5, 6):
+            with self.subTest(version=version), patch.object(autotune, "_lib", None), \
+                    patch.object(autotune.sys, "platform", "win32"), \
+                    patch.object(autotune.ctypes, "CDLL", return_value=_OldLib(version)):
+                self.assertFalse(autotune.available())
+                self.assertIsNone(autotune._lib)
+                with self.assertRaises(OSError):
+                    autotune._load()
+
+
+class PresetTests(unittest.TestCase):
+    def test_ver3_is_mode3_without_classic_presets(self):
+        """VER3 is the mode3 chain (engine 2); its presets live in the DLL, not in PRESETS."""
+        self.assertEqual({version for version, _ in autotune.PRESETS}, {autotune.VER2})
+        self.assertIsNone(autotune._classic(autotune.VER3, autotune.ON))
+        self.assertIsNone(autotune._classic(autotune.VER3, autotune.MAX))
+
+
+class VoicedLevelTests(unittest.TestCase):
+    def test_voiced_rms_gates_quiet_frames_and_reads_only_the_start(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "take.wav"
+            # 1 s silence, 1 s tone at -20 dBFS RMS, then 2 s of a much louder tone (after 3 s).
+            amplitude = 32768 * 10 ** (-20 / 20) * math.sqrt(2)
+            samples = [0] * RATE
+            samples += [int(amplitude * math.sin(2 * math.pi * 220 * i / RATE)) for i in range(RATE)]
+            samples += [0] * RATE
+            samples += [int(30000 * math.sin(2 * math.pi * 220 * i / RATE)) for i in range(2 * RATE)]
+            with wave.open(str(path), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(RATE)
+                w.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+            with wave.open(str(path), "rb") as r:
+                level = autotune.voiced_rms_dbfs(r)
+                self.assertEqual(r.tell(), 0)  # rewound for the render
+            self.assertAlmostEqual(level, -20.0, delta=0.2)
+
+    def test_silent_take_has_no_voiced_level(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "quiet.wav"
+            with wave.open(str(path), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(RATE)
+                w.writeframes(struct.pack(f"<{RATE}h", *([50, -50] * (RATE // 2))))  # about -56 dBFS
+            with wave.open(str(path), "rb") as r:
+                self.assertIsNone(autotune.voiced_rms_dbfs(r))
 
 
 @unittest.skipUnless(sys.platform == "win32", "native Windows DLL")
@@ -123,8 +192,78 @@ class AutoTuneTests(unittest.TestCase):
         self.assertEqual(len(tuner.process(bytes(960))), 960)
         tuner.close()
 
-    def test_dll_is_version_6(self):
-        self.assertEqual(autotune._load().ta_version(), 6)
+    def test_dll_is_version_7(self):
+        self.assertEqual(autotune._load().ta_version(), 7)
+        self.assertEqual(autotune.AutoTune(RATE, version=autotune.VER3).latency, 59)
+
+    def test_ver3_selects_mode3_with_level_then_hint(self):
+        from unittest.mock import patch
+
+        lib = autotune._load()
+        calls = []
+
+        def spy(name):
+            real = getattr(lib, name)
+            return patch.object(lib, name, side_effect=lambda *a: (calls.append((name,) + a[1:]), real(*a))[1])
+
+        with spy("ta_set_engine"), spy("ta_set_level"), spy("ta_set_level_hint"), spy("ta_set_classic"):
+            autotune.AutoTune(RATE, autotune.MAX, version=autotune.VER3, live=False, level_hint=-24.0).close()
+        # The hint goes last: selecting the engine resets the chain, which clears it.
+        self.assertEqual(calls, [("ta_set_engine", 2), ("ta_set_level", 2), ("ta_set_level_hint", -24.0)])
+
+    def test_ver3_take_has_reverb_tail_and_is_mixed(self):
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = folder / "sing.wav"
+            total = write_voice(source, seconds=1.0)
+            autotune.tune_file(source, folder / "on.wav", autotune.ON, version=autotune.VER3)
+            autotune.tune_file(source, folder / "max.wav", autotune.MAX, version=autotune.VER3)
+            ceiling = 32768 * 10 ** (-1 / 20)
+            for name in ("on.wav", "max.wav"):
+                with wave.open(str(folder / name), "rb") as r:
+                    n = r.getnframes()
+                    out = struct.unpack(f"<{n}h", r.readframes(n))
+                with self.subTest(name=name):
+                    self.assertGreater(n, total)               # the reverb rings past the take
+                    self.assertLessEqual(n, total + 2 * RATE)  # at most 2 s of tail
+                    self.assertLessEqual(abs(out[-1]), 1)      # faded to silence, no click
+                    self.assertLessEqual(max(map(abs, out)), ceiling)  # limiter: <= -1 dBFS
+                    self.assertGreater(max(map(abs, out[total:])), 33)  # a real tail (> -60 dBFS), not padding
+
+    def test_ver1_and_ver2_unchanged(self):
+        """VER1/VER2 takes are byte-identical to the version-6 DLL (engines 0/1 untouched)."""
+        import ctypes
+        import shutil
+        from unittest.mock import patch
+
+        baseline = Path(__file__).resolve().parents[1] / ".superpowers" / "testdata" / "baseline-v6" / "ta_autotune.dll"
+        if not baseline.exists():
+            self.skipTest("baseline-v6 DLL not available")
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = folder / "sing.wav"
+            write_voice(source, seconds=1.0)
+            # A different file name, so Windows loads it instead of reusing the app's DLL.
+            copy = folder / "ta_autotune_v6.dll"
+            shutil.copyfile(baseline, copy)
+            import _ctypes
+
+            old = ctypes.CDLL(str(copy))
+            try:
+                old.ta_version.restype = ctypes.c_int
+                self.assertEqual(old.ta_version(), 6)
+                autotune._bind(old)
+                cases = [(autotune.VER1, autotune.ON), (autotune.VER1, autotune.MAX),
+                         (autotune.VER2, autotune.ON), (autotune.VER2, autotune.MAX)]
+                for version, level in cases:
+                    with self.subTest(version=version, level=level):
+                        new_out, old_out = folder / "new.wav", folder / "old.wav"
+                        autotune.tune_file(source, new_out, level, version=version)
+                        with patch.object(autotune, "_lib", old):
+                            autotune.tune_file(source, old_out, level, version=version)
+                        self.assertEqual(new_out.read_bytes(), old_out.read_bytes())
+            finally:
+                _ctypes.FreeLibrary(old._handle)  # so the temporary copy can be deleted
 
     def test_ver1_take_matches_previous_engine(self):
         from unittest.mock import patch

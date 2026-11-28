@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import wave
+from array import array
 from pathlib import Path
 
 RAW_FOLDER = ".raw"
@@ -21,14 +22,25 @@ RAW_FOLDER = ".raw"
 # voice jumps in bigger, more mechanical steps (the hard trap-vocal sound).
 OFF, ON, MAX = 0, 1, 2
 LABELS = {OFF: "OFF", ON: "ON", MAX: "MAX"}
-# Versions: VER1 = the original hard tune; VER2 (gentle) and VER3 (hard) use the Classic engine.
+# Versions: VER1 = the original hard tune (engine 0); VER2 = gentle Classic tune (engine 1);
+# VER3 = mode3, a mixed vocal chain (cleanup -> Classic tune -> mixing -> reverb/delay ->
+# limiter, engine 2) whose ON/MAX presets are fixed inside the DLL.
 VER1, VER2, VER3 = 1, 2, 3
+ENGINES = {VER1: 0, VER2: 1, VER3: 2}
 PRESETS = {
     (VER2, ON): dict(retune_ms=35.0, humanize=30.0, flex=30.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
     (VER2, MAX): dict(retune_ms=20.0, humanize=20.0, flex=20.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
-    (VER3, ON): dict(retune_ms=5.0, humanize=0.0, flex=0.0, hysteresis_cents=3.0, eps=0.10, ignore_vibrato=0),
-    (VER3, MAX): dict(retune_ms=0.0, humanize=0.0, flex=0.0, hysteresis_cents=3.0, eps=0.10, ignore_vibrato=0),
 }
+DLL_VERSION = 7
+# Saved mode3 takes keep the reverb/delay tail: until the output stays below -60 dBFS,
+# at most 2 s, with the last 50 ms faded out.
+TAIL_MAX_SECONDS = 2.0
+TAIL_FLOOR_DBFS = -60.0
+TAIL_FADE_SECONDS = 0.05
+# The chain's AutoLevel starts from the voiced RMS of the take's first 3 s (frames of
+# 20 ms at -45 dBFS or more count as voiced).
+HINT_SECONDS = 3.0
+HINT_GATE_DBFS = -45.0
 NOTE_NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
 
 
@@ -126,35 +138,43 @@ def _load():
         lib.ta_version.restype = ctypes.c_int
         # Version first: an older DLL lacks symbols declared below (AttributeError, which
         # available() would not catch) - it must read as "unavailable" instead.
-        if lib.ta_version() != 6:
+        if lib.ta_version() != DLL_VERSION:
             raise OSError("하드튠 엔진 버전이 맞지 않습니다.")
-        lib.ta_create.argtypes = [ctypes.c_double]
-        lib.ta_create.restype = ctypes.c_void_p
-        lib.ta_destroy.argtypes = [ctypes.c_void_p]
-        lib.ta_latency.argtypes = [ctypes.c_void_p]
-        lib.ta_latency.restype = ctypes.c_int64
-        lib.ta_process_i16.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32]
-        lib.ta_set_strength.argtypes = [ctypes.c_void_p, ctypes.c_float]
-        lib.ta_set_key.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
-        lib.ta_key.argtypes = [ctypes.c_void_p]
-        lib.ta_key.restype = ctypes.c_int32
-        lib.ta_create_ex.argtypes = [ctypes.c_double, ctypes.c_int32]
-        lib.ta_create_ex.restype = ctypes.c_void_p
-        lib.ta_monitor_start.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int32,
-                                         ctypes.c_char_p, ctypes.c_int32]
-        lib.ta_monitor_set_gain.argtypes = [ctypes.c_float]
-        lib.ta_monitor_set_tune.argtypes = [ctypes.c_int32, ctypes.c_int32, ctypes.c_int32]
-        lib.ta_set_engine.argtypes = [ctypes.c_void_p, ctypes.c_int32]
-        lib.ta_set_classic.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ClassicParams)]
-        lib.ta_monitor_set_engine.argtypes = [ctypes.c_int32]
-        lib.ta_monitor_set_classic.argtypes = [ctypes.POINTER(_ClassicParams)]
-        lib.ta_monitor_peak.restype = ctypes.c_float
-        lib.ta_monitor_get_info.argtypes = [ctypes.c_void_p]
-        lib.ta_monitor_read.argtypes = [ctypes.c_void_p, ctypes.c_int32]
-        lib.ta_monitor_pitch.argtypes = [ctypes.POINTER(ctypes.c_float)] * 3
-        lib.ta_state.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_float)] * 3
+        _bind(lib)
+        lib.ta_set_level.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+        lib.ta_set_level_hint.argtypes = [ctypes.c_void_p, ctypes.c_float]
         _lib = lib
     return _lib
+
+
+def _bind(lib) -> None:
+    """Declare the C signatures every version-6+ DLL has (the version-7 additions are in
+    _load). Tests also bind the version-6 baseline DLL with it."""
+    lib.ta_create.argtypes = [ctypes.c_double]
+    lib.ta_create.restype = ctypes.c_void_p
+    lib.ta_destroy.argtypes = [ctypes.c_void_p]
+    lib.ta_latency.argtypes = [ctypes.c_void_p]
+    lib.ta_latency.restype = ctypes.c_int64
+    lib.ta_process_i16.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32]
+    lib.ta_set_strength.argtypes = [ctypes.c_void_p, ctypes.c_float]
+    lib.ta_set_key.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
+    lib.ta_key.argtypes = [ctypes.c_void_p]
+    lib.ta_key.restype = ctypes.c_int32
+    lib.ta_create_ex.argtypes = [ctypes.c_double, ctypes.c_int32]
+    lib.ta_create_ex.restype = ctypes.c_void_p
+    lib.ta_monitor_start.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int32,
+                                     ctypes.c_char_p, ctypes.c_int32]
+    lib.ta_monitor_set_gain.argtypes = [ctypes.c_float]
+    lib.ta_monitor_set_tune.argtypes = [ctypes.c_int32, ctypes.c_int32, ctypes.c_int32]
+    lib.ta_set_engine.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+    lib.ta_set_classic.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ClassicParams)]
+    lib.ta_monitor_set_engine.argtypes = [ctypes.c_int32]
+    lib.ta_monitor_set_classic.argtypes = [ctypes.POINTER(_ClassicParams)]
+    lib.ta_monitor_peak.restype = ctypes.c_float
+    lib.ta_monitor_get_info.argtypes = [ctypes.c_void_p]
+    lib.ta_monitor_read.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+    lib.ta_monitor_pitch.argtypes = [ctypes.POINTER(ctypes.c_float)] * 3
+    lib.ta_state.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_float)] * 3
 
 
 def available() -> bool:
@@ -169,19 +189,25 @@ class AutoTune:
     """One stream's pitch-correction state. Not thread-safe; one caller at a time."""
 
     def __init__(self, rate: int, level: int = ON, key=None, live: bool = True,
-                 version: int = VER1):
+                 version: int = VER1, level_hint: float | None = None):
+        """level_hint: voiced RMS (dBFS) to start mode3's AutoLevel from (VER3 only)."""
         self._lib = _load()
         # Live: ~11 ms look-ahead. Files: ~21 ms, slightly cleaner (delay is irrelevant).
         self._handle = self._lib.ta_create_ex(float(rate), 1 if live else 0)
         if not self._handle:
             raise OSError(f"하드튠을 {rate} Hz로 시작할 수 없습니다.")
-        self._lib.ta_set_engine(self._handle, 0 if version == VER1 else 1)
+        self._lib.ta_set_engine(self._handle, ENGINES[version])
         params = _classic(version, level)
         if params is not None:
             self._lib.ta_set_classic(self._handle, ctypes.byref(params))
+        if version == VER3:
+            self._lib.ta_set_level(self._handle, level)
         self._lib.ta_set_strength(self._handle, 1.0 if level == MAX else 0.0)
         if key is not None:
             self._lib.ta_set_key(self._handle, key[0], int(key[1]))
+        # Last: selecting the engine (and ta_reset) clears the hint.
+        if version == VER3 and level_hint is not None:
+            self._lib.ta_set_level_hint(self._handle, level_hint)
         self.rate = rate
         self.latency = int(self._lib.ta_latency(self._handle))
 
@@ -217,15 +243,53 @@ class AutoTune:
             pass
 
 
+def voiced_rms_dbfs(reader) -> float | None:
+    """RMS (dBFS) of the voiced part of a mono 16-bit WAV's first HINT_SECONDS: 20 ms
+    frames at HINT_GATE_DBFS or louder. None when nothing is that loud. Rewinds the reader."""
+    rate = reader.getframerate()
+    samples = array("h", reader.readframes(int(HINT_SECONDS * rate)))
+    reader.rewind()
+    size = max(1, rate // 50)
+    gate = size * (32768 * 10 ** (HINT_GATE_DBFS / 20)) ** 2  # frame energy at the gate level
+    energy = count = 0
+    for start in range(0, len(samples) - size + 1, size):
+        frame = samples[start:start + size]
+        power = sum(x * x for x in frame)
+        if power >= gate:
+            energy, count = energy + power, count + size
+    if not count:
+        return None
+    return 10 * math.log10(energy / count / 32768 ** 2)
+
+
+def _ring_out(tuner: AutoTune, rate: int) -> bytes:
+    """mode3's reverb/delay tail after a take: the chain fed silence, cut after the last
+    sample above TAIL_FLOOR_DBFS (at most TAIL_MAX_SECONDS), the end faded to zero. The
+    chain is causal, so rendering the whole limit and trimming equals stopping there."""
+    samples = array("h", tuner.process(bytes(int(TAIL_MAX_SECONDS * rate) * 2)))
+    floor = 32768 * 10 ** (TAIL_FLOOR_DBFS / 20)
+    end = next((i + 1 for i in range(len(samples) - 1, -1, -1) if abs(samples[i]) > floor), 0)
+    del samples[end:]
+    fade = min(end, int(TAIL_FADE_SECONDS * rate))
+    for j in range(fade):
+        i = end - fade + j
+        samples[i] = int(samples[i] * (fade - 1 - j) / fade)
+    return samples.tobytes()
+
+
 def tune_file(source: Path, destination: Path, level: int = ON, key=None,
               chunk: int = 1 << 16, version: int = VER1) -> None:
-    """Tune a mono 16-bit WAV; output is time-aligned with the input (latency removed)."""
+    """Tune a mono 16-bit WAV; output is time-aligned with the input (latency removed).
+
+    VER3 (mode3) starts its AutoLevel from the take's voiced level and keeps the
+    reverb/delay tail, so its file can be up to TAIL_MAX_SECONDS longer than the input."""
     with wave.open(str(source), "rb") as reader:
         if reader.getnchannels() != 1 or reader.getsampwidth() != 2:
             raise ValueError("모노 16-bit WAV만 하드튠할 수 있습니다.")
         rate = reader.getframerate()
         total = reader.getnframes()
-        tuner = AutoTune(rate, level, key, live=False, version=version)
+        hint = voiced_rms_dbfs(reader) if version == VER3 else None
+        tuner = AutoTune(rate, level, key, live=False, version=version, level_hint=hint)
         try:
             with wave.open(str(destination), "wb") as writer:
                 writer.setnchannels(1)
@@ -244,10 +308,13 @@ def tune_file(source: Path, destination: Path, level: int = ON, key=None,
                 # Flush the delay line so the last note is not cut off.
                 tail = tuner.process(bytes(tuner.latency * 2))
                 writer.writeframes(tail[skip:])
+                if version == VER3:
+                    writer.writeframes(_ring_out(tuner, rate))
         finally:
             tuner.close()
+    longest = total + (int(TAIL_MAX_SECONDS * rate) if version == VER3 else 0)
     with wave.open(str(destination), "rb") as check:
-        if check.getnframes() != total:
+        if not total <= check.getnframes() <= longest:
             raise OSError("하드튠 결과 길이가 원본과 다릅니다.")
 
 
@@ -319,7 +386,8 @@ class NativeMonitor:
 
     def set_tune(self, level: int, key, version: int = VER1) -> None:
         # Engine, preset and tune go out together: the DLL re-snaps VER1 if they arrive alone.
-        self._lib.ta_monitor_set_engine(0 if version == VER1 else 1)
+        # mode3 (VER3) has no preset to send: the tune level picks its ON/MAX chain.
+        self._lib.ta_monitor_set_engine(ENGINES[version])
         params = _classic(version, level)
         if params is not None:
             self._lib.ta_monitor_set_classic(ctypes.byref(params))

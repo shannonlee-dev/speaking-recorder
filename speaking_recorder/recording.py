@@ -6,6 +6,7 @@ import queue
 import threading
 import time
 import wave
+from array import array
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -30,12 +31,21 @@ class Recorder:
         self.events: queue.Queue = queue.Queue()
         self.thread: threading.Thread | None = None
         self.stop_requested = threading.Event()
+        self._peak = 0  # highest |sample| since take_peak(); written by the audio callback
+        self._peak_lock = threading.Lock()
+
+    def take_peak(self) -> float:
+        """Highest input level (0.0–1.0) since the last call, then reset to 0."""
+        with self._peak_lock:
+            peak, self._peak = self._peak, 0
+        return peak / 32768
 
     def start(self, folder: Path, device: int) -> None:
         """Start asynchronously; report opened stream and completion via events."""
         if self.thread is not None and self.thread.is_alive():
             raise RuntimeError("이미 녹음 또는 저장 중입니다.")
         self.stop_requested.clear()
+        self.take_peak()  # a new take starts with no peak left from the last one
         self.thread = threading.Thread(
             target=self._run, args=(folder, device), name="Speaking recording", daemon=False
         )
@@ -61,8 +71,10 @@ class Recorder:
         def callback(indata, frames, timing, status):
             nonlocal last_callback, fault_message
             last_callback = time.monotonic()
+            data = b""
             try:
-                blocks.put_nowait(bytes(indata))
+                data = bytes(indata)
+                blocks.put_nowait(data)
             except queue.Full:
                 fault_message = "저장 버퍼가 가득 찼습니다. 일부 음성이 누락될 수 있습니다."
                 callback_fault.set()
@@ -72,6 +84,14 @@ class Recorder:
             if status:
                 fault_message = f"오디오 입력 오류 ({status}). 일부 음성이 누락될 수 있습니다."
                 callback_fault.set()
+            try:  # input level for the clipping warning; never affects the recording
+                samples = array("h")
+                samples.frombytes(data[: len(data) // 2 * 2])
+                peak = max(map(abs, samples), default=0)
+                with self._peak_lock:
+                    self._peak = max(self._peak, peak)
+            except Exception:
+                pass
 
         try:
             info = self.audio.query_devices(device, "input")

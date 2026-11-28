@@ -11,6 +11,8 @@ import threading
 from array import array
 
 LOW_LATENCY_HOST = "Windows WASAPI"
+# Voiced level a PortAudio-fallback mode3 tuner assumes at start: the chain's AutoLevel target.
+FALLBACK_LEVEL_HINT_DBFS = -18.0
 
 
 def _hardware(name: str) -> str:
@@ -99,7 +101,7 @@ class Monitor:
         self.rate = 0
         self.route = None
         self.autotune = 0  # 0 off, 1 on, 2 max (see autotune.py)
-        self.version = 1   # autotune.VER1/VER2/VER3
+        self.version = 1   # autotune.VER1/VER2/VER3 (VER3 = mode3 vocal chain)
         self.key = None    # (tonic, minor) from the beat, or None = automatic
         self.tuner = None  # replaced atomically; the callback reads it once per block
         self._peak = 0
@@ -265,9 +267,15 @@ class Monitor:
         if self.using_native:
             self.native.set_tune(level, key, version)
         elif level and self.stream is not None:
-            from .autotune import AutoTune
+            from .autotune import VER3, AutoTune
 
-            self.tuner = AutoTune(self.rate, level, key, version=version)
+            if version == VER3:
+                # Each change builds a fresh tuner here, restarting mode3's AutoLevel; start
+                # it at its target level (0 dB gain, like a fresh native monitor).
+                self.tuner = AutoTune(self.rate, level, key, version=version,
+                                      level_hint=FALLBACK_LEVEL_HINT_DBFS)
+            else:
+                self.tuner = AutoTune(self.rate, level, key, version=version)
         else:
             self.tuner = None
         self.autotune, self.key, self.version = level, key, version

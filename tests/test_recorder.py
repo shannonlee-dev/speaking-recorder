@@ -279,6 +279,18 @@ class RecorderTests(unittest.TestCase):
         self.assertTrue(result.playable)
         self.assertEqual(result.frames, 3)
 
+    def test_take_peak_reports_and_resets(self):
+        loud = struct.pack("<4h", 1000, -29491, 500, 0)  # 0.9 of full scale
+        rec = Recorder(FakeAudio(chunks=[loud], tail=b""))
+        self.assertEqual(rec.take_peak(), 0.0)  # nothing heard yet
+        rec.start(self.root, 0)
+        self.wait_event(rec, "started")
+        self.assertGreaterEqual(rec.take_peak(), 0.89)
+        self.assertEqual(rec.take_peak(), 0.0)  # reading resets it
+        result = self.finish(rec)
+        self.assertEqual(result.frames, 4)  # recording itself unchanged
+        self.assertTrue(result.playable)
+
     def test_unwritable_destination_reports_error_and_stops_worker(self):
         blocked = self.root / "not-a-directory"
         blocked.write_bytes(b"do not overwrite")
