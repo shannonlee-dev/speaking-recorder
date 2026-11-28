@@ -1,7 +1,9 @@
 # Native components
 
-`ta_autotune.dll` — hard-tune pitch correction (YIN + chromatic snap + TD-PSOLA), built from
-the sibling project `~/__dev/trap-autotune` (`src/api/ta_autotune.h`, C ABI version 1).
+`ta_autotune.dll` — pitch correction and live monitoring engines, built from the sibling
+project `~/__dev/trap-autotune` (`src/api/ta_autotune.h`, C ABI version 7). Engines:
+0 = hard tune (YIN + chromatic snap + TD-PSOLA, VER1), 1 = Classic (VER2),
+2 = mode3 pro vocal chain (VER3).
 Static CRT, baseline x64; no runtime dependencies.
 
 License: MIT (same author as this project; see `LICENSE` in trap-autotune). The statically

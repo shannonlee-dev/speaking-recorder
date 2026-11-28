@@ -65,6 +65,23 @@ class GuiTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail("GUI did not reach expected state")
 
+    def test_clipping_warning_shows_and_clears(self):
+        warning = "입력이 너무 커요 · 오인페 GAIN을 낮춰 주세요"
+        self.app.start()
+        self.wait_for(lambda: self.app.state == "recording")
+        with patch.object(self.app.recorder, "take_peak", return_value=0.5):
+            for _ in range(5):
+                self.root.update()
+                time.sleep(0.06)
+        self.assertEqual(self.app.view.status.get(), "녹음 중")
+        with patch.object(self.app.recorder, "take_peak", return_value=0.95):
+            self.wait_for(lambda: self.app.view.status.get() == warning)
+        with patch.object(self.app.recorder, "take_peak", return_value=0.0):
+            with patch.object(ui_app.time, "monotonic", return_value=time.monotonic() + 3.5):
+                self.wait_for(lambda: self.app.view.status.get() == "녹음 중")
+        self.app.stop()
+        self.wait_for(lambda: self.app.state == "idle")
+
     def test_library_refresh_search_select_and_recording_guard(self):
         self.app.start()
         self.wait_for(lambda: self.app.state == "recording")
@@ -702,6 +719,35 @@ class ModeTests(unittest.TestCase):
         song = ui_app.RecorderApp(self.root, FakeAudio(), SONG)
         self.wait_for(lambda: song.state == "idle")
         return song
+
+    def test_ver3_is_mode3(self):
+        from test_monitoring import FakeNative
+        from speaking_recorder import autotune
+
+        song = self.song_app()
+        native = FakeNative()
+        self.give_headphones(song, native)
+        song.autotune_ready = True
+        song.toggle_listen(autotune.VER3)
+        self.assertEqual(song.monitor.version, 3)
+        self.assertIn(("tune", 1, song.autotune_key, 3), native.calls)
+        song.shutdown()
+
+    def test_clipping_warning_while_listening(self):
+        from test_monitoring import FakeNative
+        from speaking_recorder import autotune
+
+        song = self.song_app()
+        native = FakeNative()
+        self.give_headphones(song, native)
+        song.autotune_ready = True
+        song.toggle_listen(autotune.VER3)
+        with patch.object(song.monitor, "take_peak", return_value=0.95):
+            self.wait_for(lambda: "입력이 너무 커요" in song.view.status.get())
+        with patch.object(song.monitor, "take_peak", return_value=0.5):
+            with patch.object(ui_app.time, "monotonic", return_value=time.monotonic() + 3.5):
+                self.wait_for(lambda: song.view.status.get() == "대기")
+        song.shutdown()
 
     def test_listen_start_failure_reverts_to_off(self):
         from test_monitoring import FakeNative

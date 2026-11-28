@@ -26,6 +26,9 @@ from .song_view import LISTEN_OFF, SongView
 from .view import RecorderView
 
 # What the status line and dialogs call each Auto-Tune version; VER1 keeps its old name.
+CLIP_WARNING = "입력이 너무 커요 · 오인페 GAIN을 낮춰 주세요"
+CLIP_THRESHOLD = 0.891  # -1 dBFS
+CLIP_HOLD = 3.0  # seconds the warning stays up
 TUNE_NAMES = {autotune.VER1: "하드튠", autotune.VER2: "VER2", autotune.VER3: "VER3"}
 # Ctrl+T / Ctrl+Y / Ctrl+U pick VER1 / VER2 / VER3.
 VERSION_SHORTCUTS = {"t": autotune.VER1, "y": autotune.VER2, "u": autotune.VER3}
@@ -42,6 +45,7 @@ class RecorderApp:
         self.folder = saved if saved is not None else desktop_folder() / mode.folder_name
         self.state = "idle"
         self.started = None
+        self.clip_until = 0.0  # monotonic time the clipping warning ends (0 = not shown)
         self.last_file = None
         self.playable = False
         self.close_mode = None
@@ -288,7 +292,7 @@ class RecorderApp:
                 self.update_buttons()
 
     def toggle_listen(self, version: int = autotune.VER1):
-        """Listen button of one Auto-Tune version (VER1 hard tune; VER2 and VER3 Classic presets).
+        """Listen button of one Auto-Tune version (VER1 hard tune; VER2 Classic preset; VER3 mode3 pro vocal chain).
         Pressing another version (or any while all are OFF) switches to it at ON; pressing the
         version that is on steps ON -> MAX -> OFF. ON/MAX play the tuned voice in the
         headphones; OFF leaves the dry voice to the interface's Direct Monitor. Without the
@@ -404,6 +408,20 @@ class RecorderApp:
         self.view.rec_text.set("")
         self.update_buttons()
 
+    def check_clipping(self, listen_peak: float):
+        """Show the input-clipping warning for CLIP_HOLD seconds after a peak at or above
+        -1 dBFS (the louder of the take's and the listening engine's peak). The recorder's
+        peak is read here only, because reading resets it."""
+        peak = self.recorder.take_peak() if self.state == "recording" else 0.0
+        now = time.monotonic()
+        if max(peak, listen_peak) >= CLIP_THRESHOLD:
+            self.clip_until = now + CLIP_HOLD
+            self.view.status.set(CLIP_WARNING)
+        elif self.clip_until and now >= self.clip_until:
+            self.clip_until = 0.0
+            if self.view.status.get() == CLIP_WARNING:
+                self.view.status.set("녹음 중" if self.state == "recording" else "대기")
+
     def poll(self):
         self.view.library.poll()
         from tkinter import messagebox
@@ -477,10 +495,14 @@ class RecorderApp:
                 self.reset_tune_level()
                 self.view.monitor_status.set("모니터링이 중단됐어요 · 장치 연결을 확인하세요")
                 self.update_buttons()
-            self.view.show_level(self.monitor.take_peak() if self.monitor_on else 0.0)
+            level = self.monitor.take_peak() if self.monitor_on else 0.0
+            self.view.show_level(level)
+            self.check_clipping(level)
             self.view.show_notes_in_use(self.monitor.notes_in_use() if self.monitor_on else None)
             # Pitch only while the button is ON/MAX, even if a muted engine still feeds a take.
             self.view.show_pitch(self.monitor.pitch() if self.monitor_on else None)
+        if self.monitor is None:
+            self.check_clipping(0.0)
         if self.state == "recording" and self.started is not None:
             seconds = int(time.monotonic() - self.started)
             self.view.timer.set(f"{seconds // 60:02d}:{seconds % 60:02d}")
