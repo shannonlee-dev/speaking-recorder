@@ -223,10 +223,14 @@ class Monitor:
         def callback(indata, outdata, frames, timing, status):
             try:
                 data = bytes(indata)
+                # Clipping is judged on the raw input: mode3's limiter would hide it.
+                raw = array("h")
+                raw.frombytes(data)
+                peak = max(map(abs, raw), default=0)
                 tuner = self.tuner
                 if tuner is not None:
                     data = tuner.process(data)
-                data, peak = mix(data, self._gain, channels)
+                data, _ = mix(data, self._gain, channels)
                 outdata[:] = data
                 with self._lock:
                     self._peak = max(self._peak, peak)

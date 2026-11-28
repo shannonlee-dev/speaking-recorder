@@ -127,6 +127,26 @@ class MonitoringTests(unittest.TestCase):
         self.assertIsNone(monitor.key)
         monitor.stop()
 
+    def test_clipping_peak_is_the_raw_input_before_the_tuner(self):
+        """mode3's limiter keeps its output under -1 dBFS; the clipping warning must still
+        see the input clip, so the peak is taken before the tuner and the gain."""
+        from unittest.mock import MagicMock, patch
+
+        quieter = MagicMock()
+        quieter.process.side_effect = lambda data: struct.pack(
+            f"<{len(data) // 2}h", *(v // 4 for v in struct.unpack(f"<{len(data) // 2}h", data)))
+        audio = DuplexAudio()
+        monitor = Monitor(audio)
+        monitor.start(0, 3)
+        _, stream = audio.opened[-1]
+        with patch("speaking_recorder.autotune.AutoTune", return_value=quieter):
+            monitor.set_autotune(1, version=3)
+        monitor.gain = 0.5
+        out = stream.feed(struct.pack("<2h", 32000, -100))
+        self.assertEqual(struct.unpack("<4h", out)[:2], (4000, 4000))  # tuned and scaled
+        self.assertAlmostEqual(monitor.take_peak(), 32000 / 32768)
+        monitor.stop()
+
     def test_start_reports_every_failed_rate(self):
         monitor = Monitor(DuplexAudio(fail_rates={48000, 44100}))
         with self.assertRaises(RuntimeError) as caught:
