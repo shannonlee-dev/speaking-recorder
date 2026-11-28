@@ -37,10 +37,14 @@ DLL_VERSION = 7
 TAIL_MAX_SECONDS = 2.0
 TAIL_FLOOR_DBFS = -60.0
 TAIL_FADE_SECONDS = 0.05
-# The chain's AutoLevel starts from the voiced RMS of the take's first 3 s (frames of
-# 20 ms at -45 dBFS or more count as voiced).
-HINT_SECONDS = 3.0
-HINT_GATE_DBFS = -45.0
+# The chain's AutoLevel starts from the voiced RMS of the whole take, measured like its own
+# detector hears it: high-passed at 90 Hz, 20 ms frames, only frames within HINT_RANGE_DB of
+# the take's loud end (95th-percentile frame) and at HINT_FLOOR_DBFS or more. Takes start
+# with headphone beat bleed; a fixed gate let its drum hits through and set the level.
+HINT_HIGHPASS_HZ = 90.0
+HINT_PERCENTILE = 0.95
+HINT_RANGE_DB = 20.0
+HINT_FLOOR_DBFS = -50.0
 NOTE_NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
 
 
@@ -243,23 +247,48 @@ class AutoTune:
             pass
 
 
-def voiced_rms_dbfs(reader) -> float | None:
-    """RMS (dBFS) of the voiced part of a mono 16-bit WAV's first HINT_SECONDS: 20 ms
-    frames at HINT_GATE_DBFS or louder. None when nothing is that loud. Rewinds the reader."""
+def _highpass(rate: int, hz: float):
+    """2nd-order Butterworth high-pass coefficients (b0, b1, b2, a1, a2), RBJ cookbook."""
+    w = 2 * math.pi * hz / rate
+    alpha, c = math.sin(w) / math.sqrt(2), math.cos(w)
+    a0 = 1 + alpha
+    return ((1 + c) / 2 / a0, -(1 + c) / a0, (1 + c) / 2 / a0, -2 * c / a0, (1 - alpha) / a0)
+
+
+def voiced_rms_dbfs(reader, chunk: int = 1 << 16) -> float | None:
+    """Voiced RMS (dBFS) of a whole mono 16-bit WAV for mode3's AutoLevel: high-passed at
+    HINT_HIGHPASS_HZ, power mean of the 20 ms frames within HINT_RANGE_DB of the
+    HINT_PERCENTILE frame and at HINT_FLOOR_DBFS or more. None when no frame is that loud.
+    Rewinds the reader."""
     rate = reader.getframerate()
-    samples = array("h", reader.readframes(int(HINT_SECONDS * rate)))
-    reader.rewind()
     size = max(1, rate // 50)
-    gate = size * (32768 * 10 ** (HINT_GATE_DBFS / 20)) ** 2  # frame energy at the gate level
-    energy = count = 0
-    for start in range(0, len(samples) - size + 1, size):
-        frame = samples[start:start + size]
-        power = sum(x * x for x in frame)
-        if power >= gate:
-            energy, count = energy + power, count + size
-    if not count:
+    b0, b1, b2, a1, a2 = _highpass(rate, HINT_HIGHPASS_HZ)
+    z1 = z2 = acc = 0.0
+    k = 0
+    powers = []  # mean square per frame, full scale = 1
+    norm = 1.0 / (size * 32768.0 ** 2)
+    while True:
+        data = reader.readframes(chunk)
+        if not data:
+            break
+        for x in array("h", data):
+            y = b0 * x + z1
+            z1 = b1 * x - a1 * y + z2
+            z2 = b2 * x - a2 * y
+            acc += y * y
+            k += 1
+            if k == size:
+                powers.append(acc * norm)
+                acc, k = 0.0, 0
+    reader.rewind()
+    if not powers:
         return None
-    return 10 * math.log10(energy / count / 32768 ** 2)
+    top = sorted(powers)[int(HINT_PERCENTILE * (len(powers) - 1))]
+    gate = max(top * 10 ** (-HINT_RANGE_DB / 10), 10 ** (HINT_FLOOR_DBFS / 10))
+    voiced = [p for p in powers if p >= gate]
+    if not voiced:
+        return None
+    return 10 * math.log10(sum(voiced) / len(voiced))
 
 
 def _ring_out(tuner: AutoTune, rate: int) -> bytes:
@@ -281,7 +310,7 @@ def tune_file(source: Path, destination: Path, level: int = ON, key=None,
               chunk: int = 1 << 16, version: int = VER1) -> None:
     """Tune a mono 16-bit WAV; output is time-aligned with the input (latency removed).
 
-    VER3 (mode3) starts its AutoLevel from the take's voiced level and keeps the
+    VER3 (mode3) starts its AutoLevel from the whole take's voiced level and keeps the
     reverb/delay tail, so its file can be up to TAIL_MAX_SECONDS longer than the input."""
     with wave.open(str(source), "rb") as reader:
         if reader.getnchannels() != 1 or reader.getsampwidth() != 2:

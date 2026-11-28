@@ -150,36 +150,111 @@ class PresetTests(unittest.TestCase):
         self.assertIsNone(autotune._classic(autotune.VER3, autotune.MAX))
 
 
+def write_samples(path, samples):
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+
+
+def sine_samples(seconds, rms_dbfs, hz=220.0):
+    amplitude = 32768 * 10 ** (rms_dbfs / 20) * math.sqrt(2)
+    return [int(amplitude * math.sin(2 * math.pi * hz * i / RATE)) for i in range(int(seconds * RATE))]
+
+
+def beat_bleed(seconds, rms_dbfs, seed=3):
+    """Headphone beat bleed: a 60 Hz kick and 30 ms noise hits (snare/hat) on every half
+    beat at 90 BPM, quiet on average but with hits well above -45 dBFS."""
+    import random
+
+    rng = random.Random(seed)
+    n = int(seconds * RATE)
+    x = [0.0] * n
+    step = int(RATE * 60 / 90 / 2)
+    for start in range(0, n, step):
+        for i in range(min(int(0.15 * RATE), n - start)):  # kick
+            t = i / RATE
+            x[start + i] += math.sin(2 * math.pi * 60 * t) * math.exp(-t * 20)
+        for i in range(min(int(0.03 * RATE), n - start)):  # hit
+            x[start + i] += 0.8 * rng.gauss(0, 1) * math.exp(-i / RATE * 60)
+    scale = 32768 * 10 ** (rms_dbfs / 20) / math.sqrt(sum(v * v for v in x) / n)
+    return [int(v * scale) for v in x]
+
+
 class VoicedLevelTests(unittest.TestCase):
-    def test_voiced_rms_gates_quiet_frames_and_reads_only_the_start(self):
+    def level(self, samples):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "take.wav"
-            # 1 s silence, 1 s tone at -20 dBFS RMS, then 2 s of a much louder tone (after 3 s).
-            amplitude = 32768 * 10 ** (-20 / 20) * math.sqrt(2)
-            samples = [0] * RATE
-            samples += [int(amplitude * math.sin(2 * math.pi * 220 * i / RATE)) for i in range(RATE)]
-            samples += [0] * RATE
-            samples += [int(30000 * math.sin(2 * math.pi * 220 * i / RATE)) for i in range(2 * RATE)]
-            with wave.open(str(path), "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(RATE)
-                w.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+            write_samples(path, samples)
             with wave.open(str(path), "rb") as r:
                 level = autotune.voiced_rms_dbfs(r)
                 self.assertEqual(r.tell(), 0)  # rewound for the render
-            self.assertAlmostEqual(level, -20.0, delta=0.2)
+            return level
+
+    def test_beat_bleed_intro_does_not_set_the_level(self):
+        """The take usually starts with headphone beat bleed; the hint must be the voice's
+        level, not the bleed's drum hits (the first 3 s alone gave about -40 here)."""
+        for bleed_db in (-55.0, -45.0):
+            with self.subTest(bleed=bleed_db):
+                samples = beat_bleed(10.0, bleed_db) + sine_samples(4.0, -20.0)
+                self.assertAlmostEqual(self.level(samples), -20.0, delta=2.0)
+
+    def test_whole_take_counts_frames_near_the_loud_end(self):
+        # 1 s silence, 1 s at -30 dBFS (over 20 dB under the loud part: not counted),
+        # 1 s silence, then 2 s at -6 dBFS - after the first 3 s, still counted.
+        samples = [0] * RATE + sine_samples(1.0, -30.0) + [0] * RATE + sine_samples(2.0, -6.0)
+        self.assertAlmostEqual(self.level(samples), -6.0, delta=0.3)
+        # Frames within 20 dB of the loud end count, as a power mean.
+        samples = sine_samples(2.0, -6.0) + sine_samples(2.0, -16.0)
+        expected = 10 * math.log10((10 ** -0.6 + 10 ** -1.6) / 2)
+        self.assertAlmostEqual(self.level(samples), expected, delta=0.3)
+
+    def test_rumble_is_high_passed_like_the_chain(self):
+        # Voice at -26 dBFS over 20 Hz rumble at -14 dBFS: after the 90 Hz high-pass the
+        # rumble is ~ -42 dBFS and barely counts.
+        voice = sine_samples(3.0, -26.0)
+        rumble = sine_samples(3.0, -14.0, hz=20.0)
+        self.assertAlmostEqual(self.level([a + b for a, b in zip(voice, rumble)]), -26.0, delta=1.0)
 
     def test_silent_take_has_no_voiced_level(self):
+        self.assertIsNone(self.level([50, -50] * (RATE // 2)))  # about -56 dBFS
+        self.assertIsNone(self.level([0] * RATE))
+
+
+class FakeLib:
+    """Stands in for the DLL: records every call; processing leaves the audio unchanged."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        def call(*args):
+            self.calls.append((name,) + args[1:])
+            return {"ta_create_ex": 1, "ta_latency": 0}.get(name, 0)
+        return call
+
+
+class TuneFileHintTests(unittest.TestCase):
+    def test_ver3_render_starts_the_autolevel_from_the_whole_take_level(self):
+        from unittest.mock import patch
+
         with TemporaryDirectory() as temp:
-            path = Path(temp) / "quiet.wav"
-            with wave.open(str(path), "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(RATE)
-                w.writeframes(struct.pack(f"<{RATE}h", *([50, -50] * (RATE // 2))))  # about -56 dBFS
-            with wave.open(str(path), "rb") as r:
-                self.assertIsNone(autotune.voiced_rms_dbfs(r))
+            source = Path(temp) / "take.wav"
+            write_samples(source, beat_bleed(4.0, -55.0) + sine_samples(2.0, -20.0))
+            with wave.open(str(source), "rb") as r:
+                expected = autotune.voiced_rms_dbfs(r)
+            for version in (autotune.VER1, autotune.VER2, autotune.VER3):
+                lib = FakeLib()
+                with self.subTest(version=version), patch.object(autotune, "_load", return_value=lib):
+                    autotune.tune_file(source, Path(temp) / "out.wav", autotune.ON, version=version)
+                    hints = [c[1] for c in lib.calls if c[0] == "ta_set_level_hint"]
+                    if version == autotune.VER3:
+                        self.assertEqual(len(hints), 1)
+                        self.assertAlmostEqual(hints[0], expected, places=6)
+                        self.assertAlmostEqual(hints[0], -20.0, delta=2.0)
+                    else:
+                        self.assertEqual(hints, [])
 
 
 @unittest.skipUnless(sys.platform == "win32", "native Windows DLL")
