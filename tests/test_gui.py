@@ -15,6 +15,53 @@ from test_recorder import FakeAudio
 from speaking_recorder.ui import app as ui_app
 
 
+class ClippingStatusTests(unittest.TestCase):
+    """check_clipping puts back the status that was showing before the warning (no Tk)."""
+
+    class Status:
+        def __init__(self, text):
+            self.text = text
+
+        def get(self):
+            return self.text
+
+        def set(self, text):
+            self.text = text
+
+    def app(self, state, status):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(state=state, clip_until=0.0, clip_restore="",
+                               recorder=SimpleNamespace(take_peak=lambda: 0.0),
+                               view=SimpleNamespace(status=self.Status(status)))
+
+    def check(self, app, peak, at):
+        with patch.object(ui_app.time, "monotonic", return_value=at):
+            ui_app.RecorderApp.check_clipping(app, peak)
+
+    def test_warning_restores_the_status_it_covered(self):
+        for state, status in (("tuning", "VER3 적용 중…"), ("idle", "VER3 적용 완료"),
+                              ("idle", "저장 완료"), ("idle", "대기")):
+            with self.subTest(status=status):
+                app = self.app(state, status)
+                self.check(app, 0.95, 100.0)
+                self.assertEqual(app.view.status.get(), ui_app.CLIP_WARNING)
+                self.check(app, 0.95, 101.0)  # still clipping: the hold extends, text kept
+                self.check(app, 0.0, 103.5)
+                self.assertEqual(app.view.status.get(), ui_app.CLIP_WARNING)
+                self.check(app, 0.0, 104.5)
+                self.assertEqual(app.view.status.get(), status)
+
+    def test_newer_status_is_left_alone(self):
+        app = self.app("tuning", "VER3 적용 중…")
+        self.check(app, 0.95, 100.0)
+        app.view.status.set("VER3 적용 완료")  # tuning finished while the warning showed
+        app.state = "idle"
+        self.check(app, 0.0, 104.0)
+        self.assertEqual(app.view.status.get(), "VER3 적용 완료")
+        self.assertEqual(app.clip_until, 0.0)
+
+
 @unittest.skipUnless(sys.platform == "win32", "Windows Tk / winsound required")
 class GuiTests(unittest.TestCase):
     def setUp(self):

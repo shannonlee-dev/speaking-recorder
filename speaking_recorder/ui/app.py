@@ -25,10 +25,11 @@ from ..windows import (
 from .song_view import LISTEN_OFF, SongView
 from .view import RecorderView
 
-# What the status line and dialogs call each Auto-Tune version; VER1 keeps its old name.
+# Input-clipping warning on the status line (it covers the status for CLIP_HOLD seconds).
 CLIP_WARNING = "입력이 너무 커요 · 오인페 GAIN을 낮춰 주세요"
 CLIP_THRESHOLD = 0.891  # -1 dBFS
 CLIP_HOLD = 3.0  # seconds the warning stays up
+# What the status line and dialogs call each Auto-Tune version; VER1 keeps its old name.
 TUNE_NAMES = {autotune.VER1: "하드튠", autotune.VER2: "VER2", autotune.VER3: "VER3"}
 # Ctrl+T / Ctrl+Y / Ctrl+U pick VER1 / VER2 / VER3.
 VERSION_SHORTCUTS = {"t": autotune.VER1, "y": autotune.VER2, "u": autotune.VER3}
@@ -46,6 +47,7 @@ class RecorderApp:
         self.state = "idle"
         self.started = None
         self.clip_until = 0.0  # monotonic time the clipping warning ends (0 = not shown)
+        self.clip_restore = ""  # the status the warning covers, put back when it ends
         self.last_file = None
         self.playable = False
         self.close_mode = None
@@ -153,6 +155,8 @@ class RecorderApp:
             "Esc  재생 중지 (녹음은 계속)\n"
             "Ctrl+O  저장 폴더 열기\n"
             + ("Ctrl+T/Y/U  오토튠 VER1/VER2/VER3 OFF → ON → MAX\n"
+               "    VER3 = mode3 믹싱 체인: 잡음 정리 → 튠 → 컴프·EQ → 리버브\n"
+               "    (MAX는 하드튠 + 딜레이), 저장 파일엔 잔향 꼬리 최대 2초\n"
                if self.monitor is not None else "")
             + "F5  마이크 새로 고침\n"
             "F1  단축키 안내\n\n"
@@ -411,16 +415,19 @@ class RecorderApp:
     def check_clipping(self, listen_peak: float):
         """Show the input-clipping warning for CLIP_HOLD seconds after a peak at or above
         -1 dBFS (the louder of the take's and the listening engine's peak). The recorder's
-        peak is read here only, because reading resets it."""
+        peak is read here only, because reading resets it. When the warning ends, the status
+        it covered comes back - unless something newer replaced the warning meanwhile."""
         peak = self.recorder.take_peak() if self.state == "recording" else 0.0
         now = time.monotonic()
         if max(peak, listen_peak) >= CLIP_THRESHOLD:
             self.clip_until = now + CLIP_HOLD
-            self.view.status.set(CLIP_WARNING)
+            if self.view.status.get() != CLIP_WARNING:
+                self.clip_restore = self.view.status.get()
+                self.view.status.set(CLIP_WARNING)
         elif self.clip_until and now >= self.clip_until:
             self.clip_until = 0.0
             if self.view.status.get() == CLIP_WARNING:
-                self.view.status.set("녹음 중" if self.state == "recording" else "대기")
+                self.view.status.set(self.clip_restore)
 
     def poll(self):
         self.view.library.poll()
