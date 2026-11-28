@@ -63,7 +63,7 @@ flowchart TD
 - 첫 화면 `ModeLauncher`가 모드를 고르면 같은 `RecorderApp`이 그 모드의 폴더와 설정 파일로 열린다. 영어는 `Speaking_Recordings`·`settings.json`, 노래는 `Song_Recordings`·`song-settings.json`을 쓴다.
 - 노래 모드 듣기는 우선 DLL의 C++ WASAPI 엔진(`autotune.NativeMonitor`)을 쓴다: 마이크 독점(가능할 때), 헤드폰 공유, 오토튠은 오디오 스레드 안에서 처리. 마이크를 독점하는 동안 녹음기는 `NativeCaptureAudio`(sounddevice와 같은 모양의 어댑터)로 엔진의 마이크 샘플을 받는다. 녹음 중 듣기를 끄면 엔진은 멈추지 않고 음소거만 하며, 녹음이 끝난 뒤 멈춘다. 엔진을 시작할 수 없으면 PortAudio 경로로 자동 전환한다.
 - PortAudio 대체 경로의 듣기는 녹음 엔진과 별도 스트림이다. 이 경로의 실패·중단은 녹음과 WAV 파일에 영향을 주지 않는다. 이 경로는 마이크를 독점하지 않는다(독점하면 녹음 스트림이 막힌다). 마이크 독점은 위의 C++ 엔진만 하며, 그동안 녹음은 `NativeCaptureAudio`로 같은 엔진의 원본 샘플을 받는다.
-- 노래 모드의 듣기와 오토튠은 버전별 버튼 세 개(`RecorderApp.toggle_listen(version)`, VER1 하드튠·VER2 아이돌·VER3 힙합, 각 OFF/ON/MAX)이며 한 번에 하나만 켜진다. 다른 버전을 누르면 그 버전 ON, 켜진 버전을 누르면 ON → MAX → OFF. ON/MAX가 듣기 엔진을 켜고, 엔진이 스스로 멈추면 버튼은 OFF로 돌아간다(들리는 것 = 버튼 표시, 고른 버전은 유지). 원래 목소리는 오디오 인터페이스의 Direct Monitor가 맡는다. 녹음 시작 때 `(version, level, key)`를 테이크용으로 고정한다.
+- 노래 모드의 듣기와 오토튠은 버전별 버튼 세 개(`RecorderApp.toggle_listen(version)`, VER1 하드튠·VER2·VER3, 각 OFF/ON/MAX)이며 한 번에 하나만 켜진다. 다른 버전을 누르면 그 버전 ON, 켜진 버전을 누르면 ON → MAX → OFF. ON/MAX가 듣기 엔진을 켜고, 엔진이 스스로 멈추면 버튼은 OFF로 돌아간다(들리는 것 = 버튼 표시, 고른 버전은 유지). 원래 목소리는 오디오 인터페이스의 Direct Monitor가 맡는다. 녹음 시작 때 `(version, level, key)`를 테이크용으로 고정한다.
 - 오토튠은 녹음 엔진을 거치지 않는다. 녹음은 항상 원본을 저장하고, 저장이 끝난 뒤 별도 스레드가 튠한 파일을 임시 파일로 만들어 검증한 다음 원본을 `.raw/`로 옮기고 교체한다. 실패하면 원본이 그대로 남는다. 실시간 듣기와 파일은 같은 DSP(블록 크기와 무관하게 동일 출력)라 들은 소리와 저장된 소리가 같다.
 - 공용 `utils.py`나 거대한 `constants.py`를 만들지 않는다. 기능과 상수는 책임을 가진 모듈에 둔다.
 - 새 추상 클래스나 계층은 실제 대체 구현이 필요해질 때 추가한다.

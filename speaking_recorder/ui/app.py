@@ -26,7 +26,7 @@ from .song_view import LISTEN_OFF, SongView
 from .view import RecorderView
 
 # What the status line and dialogs call each Auto-Tune version; VER1 keeps its old name.
-TUNE_NAMES = {autotune.VER1: "하드튠", autotune.VER2: "VER2 아이돌", autotune.VER3: "VER3 힙합"}
+TUNE_NAMES = {autotune.VER1: "하드튠", autotune.VER2: "VER2", autotune.VER3: "VER3"}
 # Ctrl+T / Ctrl+Y / Ctrl+U pick VER1 / VER2 / VER3.
 VERSION_SHORTCUTS = {"t": autotune.VER1, "y": autotune.VER2, "u": autotune.VER3}
 
@@ -288,7 +288,7 @@ class RecorderApp:
                 self.update_buttons()
 
     def toggle_listen(self, version: int = autotune.VER1):
-        """Listen button of one Auto-Tune version (VER1 hard tune, VER2 idol, VER3 hip-hop).
+        """Listen button of one Auto-Tune version (VER1 hard tune; VER2 and VER3 Classic presets).
         Pressing another version (or any while all are OFF) switches to it at ON; pressing the
         version that is on steps ON -> MAX -> OFF. ON/MAX play the tuned voice in the
         headphones; OFF leaves the dry voice to the interface's Direct Monitor. Without the

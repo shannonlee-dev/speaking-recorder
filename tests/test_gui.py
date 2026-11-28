@@ -838,7 +838,7 @@ class ModeTests(unittest.TestCase):
         args = apply.call_args
         self.assertEqual(args.args[0], song.last_file)
         self.assertEqual((args.kwargs["version"], args.kwargs["level"]), (3, 2))
-        self.assertEqual(song.view.status.get(), "VER3 힙합 적용 완료")
+        self.assertEqual(song.view.status.get(), "VER3 적용 완료")
         song.shutdown()
 
     def test_stage_and_status_name_the_version(self):
@@ -848,7 +848,7 @@ class ModeTests(unittest.TestCase):
         self.give_headphones(song, FakeNative())
         self.root.deiconify()
         song.toggle_listen(2)
-        self.assertTrue(song.view.monitor_status.get().startswith("VER2 아이돌 듣는 중 · "),
+        self.assertTrue(song.view.monitor_status.get().startswith("VER2 듣는 중 · "),
                         song.view.monitor_status.get())
         # Classic: 16 ms buffers + (144 + half of 196 Hz's 244.9-frame period) / 48 kHz.
         self.assertIn("지연 약 22 ms", song.view.monitor_status.get())
@@ -858,11 +858,11 @@ class ModeTests(unittest.TestCase):
             return [canvas.itemcget(i, "text") for i in canvas.find_all()
                     if canvas.type(i) == "text"]
 
-        self.wait_for(lambda: "V E R 2 · I D O L" in stage_texts())
+        self.wait_for(lambda: "V E R 2" in stage_texts())
         song.toggle_listen(3)
         song.toggle_listen(3)
-        self.assertTrue(song.view.monitor_status.get().startswith("VER3 힙합 듣는 중 · "))
-        self.wait_for(lambda: "V E R 3 · H I P H O P   M A X" in stage_texts())
+        self.assertTrue(song.view.monitor_status.get().startswith("VER3 듣는 중 · "))
+        self.wait_for(lambda: "V E R 3   M A X" in stage_texts())
         song.toggle_listen(1)
         self.assertTrue(song.view.monitor_status.get().startswith("하드튠 듣는 중 · "))
         self.assertIn("지연 약 19 ms", song.view.monitor_status.get())  # VER1: unchanged

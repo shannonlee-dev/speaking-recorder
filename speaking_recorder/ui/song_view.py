@@ -36,8 +36,8 @@ ROW_MIN = 20       # px per semitone row (before DPI scale); sets how many rows 
 LISTEN_OFF = "OFF · 원래 목소리는 오인페 Direct Monitor로"
 # Auto-Tune versions (autotune.VER1..VER3): the label beside each button and the stage title.
 VERSION_LABELS = {1: "오토튠 VER1", 2: "VER2", 3: "VER3"}
-STAGE_TITLES = {1: "H A R D   T U N E", 2: "V E R 2 · I D O L", 3: "V E R 3 · H I P H O P"}
-PITCH_TARGETS = {1: "하드튠", 2: "VER2 아이돌", 3: "VER3 힙합"}
+STAGE_TITLES = {1: "H A R D   T U N E", 2: "V E R 2", 3: "V E R 3"}
+PITCH_TARGETS = {1: "하드튠", 2: "VER2", 3: "VER3"}
 
 
 class _Action:

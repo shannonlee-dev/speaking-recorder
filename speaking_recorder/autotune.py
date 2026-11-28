@@ -21,7 +21,7 @@ RAW_FOLDER = ".raw"
 # voice jumps in bigger, more mechanical steps (the hard trap-vocal sound).
 OFF, ON, MAX = 0, 1, 2
 LABELS = {OFF: "OFF", ON: "ON", MAX: "MAX"}
-# Versions: VER1 = the original hard tune; VER2 (idol) and VER3 (hip-hop) use the Classic engine.
+# Versions: VER1 = the original hard tune; VER2 (gentle) and VER3 (hard) use the Classic engine.
 VER1, VER2, VER3 = 1, 2, 3
 PRESETS = {
     (VER2, ON): dict(retune_ms=35.0, humanize=30.0, flex=30.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
