@@ -103,6 +103,7 @@ class Monitor:
         self.autotune = 0  # 0 off, 1 on, 2 max (see autotune.py)
         self.version = 1   # autotune.VER1/VER2/VER3 (VER3 = mode3 vocal chain)
         self.key = None    # (tonic, minor) from the beat, or None = automatic
+        self.gate = True   # the DLL's noise gate in front of the tuner (also gates level 0)
         self.tuner = None  # replaced atomically; the callback reads it once per block
         self._peak = 0
         self._lock = threading.Lock()
@@ -201,6 +202,7 @@ class Monitor:
                 self._timeouts = self.native.info().wait_timeouts
                 self.rate, self.route = self.native.info().sample_rate, (source, output)
                 self.native.set_gain(self._gain)
+                self.native.set_gate(self.gate)
                 self.set_autotune(self.autotune, self.key, self.version)
                 return
         hosts = self.audio.query_hostapis()
@@ -270,19 +272,30 @@ class Monitor:
         On failure the previous level and key stay in effect."""
         if self.using_native:
             self.native.set_tune(level, key, version)
-        elif level and self.stream is not None:
-            from .autotune import VER3, AutoTune
+        elif self.stream is not None and (level or self.gate):
+            from .autotune import OFF, VER3, AutoTune
 
-            if version == VER3:
+            if not level:
+                # Dry listening with the gate: mode3 at level 0 is the input delayed.
+                self.tuner = AutoTune(self.rate, OFF, key, version=VER3, gate=True)
+            elif version == VER3:
                 # Each change builds a fresh tuner here, restarting mode3's AutoLevel; start
                 # it at its target level (0 dB gain, like a fresh native monitor).
                 self.tuner = AutoTune(self.rate, level, key, version=version,
-                                      level_hint=FALLBACK_LEVEL_HINT_DBFS)
+                                      level_hint=FALLBACK_LEVEL_HINT_DBFS, gate=self.gate)
             else:
-                self.tuner = AutoTune(self.rate, level, key, version=version)
+                self.tuner = AutoTune(self.rate, level, key, version=version, gate=self.gate)
         else:
             self.tuner = None
         self.autotune, self.key, self.version = level, key, version
+
+    def set_gate(self, on: bool) -> None:
+        """Noise gate on or off for the running and any later monitor."""
+        if self.using_native:
+            self.native.set_gate(on)
+        self.gate = on
+        if not self.using_native and self.stream is not None:
+            self.set_autotune(self.autotune, self.key, self.version)  # rebuild the tuner
 
     def stop(self) -> None:
         if self.using_native:

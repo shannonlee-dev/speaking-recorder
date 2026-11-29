@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from speaking_recorder import Recorder
 from speaking_recorder.devices import microphone_choices
-from speaking_recorder.settings import load_settings, save_settings
+from speaking_recorder.settings import load_noise_gate, load_settings, save_noise_gate, save_settings
 from speaking_recorder.wav import WaveSink, reserve_recording
 
 
@@ -175,6 +175,24 @@ class RecorderTests(unittest.TestCase):
         path, warning = load_settings(config)
         self.assertIsNone(path)
         self.assertTrue(warning)
+
+    def test_noise_gate_setting_defaults_on_and_keeps_folder(self):
+        config = self.root / "song-settings.json"
+        folder = self.root / "노래 폴더"
+        self.assertTrue(load_noise_gate(config))  # no file yet
+        save_settings(config, folder)
+        self.assertTrue(load_noise_gate(config))  # no key yet
+        save_noise_gate(config, False)
+        self.assertEqual(load_settings(config), (folder, None))
+        self.assertFalse(load_noise_gate(config))
+        other = self.root / "다른 폴더"
+        save_settings(config, other)  # changing the folder keeps the gate setting
+        self.assertEqual(load_settings(config), (other, None))
+        self.assertFalse(load_noise_gate(config))
+        config.write_text("{broken", encoding="utf-8")
+        self.assertTrue(load_noise_gate(config))
+        save_noise_gate(config, False)  # a broken file is replaced, not fatal
+        self.assertFalse(load_noise_gate(config))
 
     def test_recording_drains_final_callback_and_repeated_runs(self):
         rec = Recorder(FakeAudio())

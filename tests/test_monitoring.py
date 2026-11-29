@@ -86,6 +86,7 @@ class MonitoringTests(unittest.TestCase):
     def test_start_uses_low_latency_duplex_and_falls_back_on_rate(self):
         audio = DuplexAudio(fail_rates={48000})
         monitor = Monitor(audio)
+        monitor.gate = False  # the plain mix path: no tuner, no delay
         monitor.start(0, 3)
         kwargs, stream = audio.opened[-1]
         self.assertEqual(kwargs["device"], (4, 3))
@@ -167,11 +168,43 @@ class MonitoringTests(unittest.TestCase):
         out = stream.feed(impulse)  # stereo, so 4 bytes per frame
         left = struct.unpack(f"<{len(out) // 2}h", out)[0::2]
         self.assertEqual(left[0], 0, "tuned path is delayed by the tuner latency")
+        monitor.set_gate(False)  # level 0 without the gate is the dry voice, undelayed
         monitor.set_autotune(0)
         out = stream.feed(impulse)
         self.assertEqual(struct.unpack("<h", out[:2])[0], 20000)
         monitor.stop()
         self.assertIsNone(monitor.tuner)
+
+    def test_portaudio_self_listening_is_gated(self):
+        from unittest.mock import patch
+
+        from speaking_recorder import autotune
+
+        made = []
+
+        class FakeTune:
+            def __init__(self, rate, level=1, key=None, live=True, version=1, level_hint=None,
+                         gate=False, gate_floor_hint=None):
+                made.append(dict(level=level, version=version, gate=gate))
+
+            def process(self, pcm):
+                return pcm
+
+        audio = DuplexAudio()
+        monitor = Monitor(audio)
+        self.assertTrue(monitor.gate)  # on unless the app says otherwise
+        with patch.object(autotune, "AutoTune", FakeTune):
+            monitor.start(0, 3)
+            self.assertIsNotNone(monitor.tuner)  # level 0, gate on: dry + gate
+            self.assertEqual(made[-1], dict(level=autotune.OFF, version=autotune.VER3, gate=True))
+            monitor.set_autotune(autotune.ON, None, autotune.VER2)
+            self.assertEqual(made[-1], dict(level=autotune.ON, version=autotune.VER2, gate=True))
+            monitor.set_autotune(autotune.OFF)
+            monitor.set_gate(False)
+            self.assertIsNone(monitor.tuner)  # level 0, gate off: no processing at all
+            monitor.set_gate(True)
+            self.assertEqual(made[-1], dict(level=autotune.OFF, version=autotune.VER3, gate=True))
+        monitor.stop()
 
 
 class FakeNative:
@@ -198,6 +231,9 @@ class FakeNative:
 
     def set_tune(self, level, key, version=1):
         self.calls.append(("tune", level, key, version))
+
+    def set_gate(self, on):
+        self.calls.append(("gate", on))
 
     def key(self):
         return 0
@@ -241,6 +277,19 @@ class _RecordingLib:
 
 
 class NativeMonitorPathTests(unittest.TestCase):
+    def test_gate_reaches_native_on_start_and_change(self):
+        native = FakeNative()
+        monitor = Monitor(DuplexAudio(), native=native)
+        monitor.start(0, 3)
+        self.assertEqual([c for c in native.calls if c[0] == "gate"], [("gate", True)])
+        monitor.set_gate(False)
+        self.assertEqual([c for c in native.calls if c[0] == "gate"], [("gate", True), ("gate", False)])
+        self.assertFalse(monitor.gate)
+        monitor.stop()
+        monitor.start(0, 3)  # a restarted engine gets the current setting again
+        self.assertEqual([c for c in native.calls if c[0] == "gate"][-1], ("gate", False))
+        monitor.stop()
+
     def test_native_engine_is_preferred_and_controlled(self):
         native = FakeNative()
         monitor = Monitor(DuplexAudio(), native)
@@ -305,14 +354,14 @@ class NativeMonitorPathTests(unittest.TestCase):
         with patch("speaking_recorder.autotune.AutoTune") as tuner:
             monitor.set_autotune(2, (9, True), 3)
             # A fresh mode3 tuner here restarts its AutoLevel: start it at the target level.
-            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0)
+            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0, gate=True)
             tuner.reset_mock()
             monitor.stop()
             monitor.start(0, 3)
-            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0)
+            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0, gate=True)
             tuner.reset_mock()
             monitor.set_autotune(1, None, 2)
-            tuner.assert_called_once_with(monitor.rate, 1, None, version=2)
+            tuner.assert_called_once_with(monitor.rate, 1, None, version=2, gate=True)
         monitor.stop()
 
     def test_ver3_selects_mode3_engine_without_classic_preset(self):
