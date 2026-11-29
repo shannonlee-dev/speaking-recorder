@@ -175,6 +175,19 @@ class MonitoringTests(unittest.TestCase):
         monitor.stop()
         self.assertIsNone(monitor.tuner)
 
+    def test_portaudio_listening_without_the_dll_skips_the_gate(self):
+        from unittest.mock import patch
+
+        from speaking_recorder import autotune
+
+        audio = DuplexAudio()
+        monitor = Monitor(audio)
+        with patch.object(autotune, "available", return_value=False):
+            monitor.start(0, 3)  # gate on, but there is nothing to gate with: plain listening
+        self.assertTrue(monitor.active)
+        self.assertIsNone(monitor.tuner)
+        monitor.stop()
+
     def test_portaudio_self_listening_is_gated(self):
         from unittest.mock import patch
 

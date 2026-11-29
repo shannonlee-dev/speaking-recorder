@@ -1092,6 +1092,16 @@ class ModeTests(unittest.TestCase):
         self.assertFalse(load_noise_gate(song.config))
         song.shutdown()
 
+    def test_without_the_dll_listening_is_not_gated(self):
+        from speaking_recorder import autotune
+
+        with patch.object(autotune, "available", return_value=False):
+            song = self.song_app()
+        self.assertFalse(song.autotune_ready)
+        self.assertFalse(song.monitor.gate)  # the saved switch stays on, but nothing can gate
+        self.assertEqual(str(song.view.noise_gate_check.cget("state")), "disabled")
+        song.shutdown()
+
     def test_saved_gate_setting_is_restored(self):
         from speaking_recorder.settings import save_noise_gate
 

@@ -11,6 +11,8 @@ from pathlib import Path
 def load_settings(path: Path) -> tuple[Path | None, str | None]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and "save_folder" not in data:
+            return None, None  # only other settings saved (e.g. the noise gate): default folder
         value = data["save_folder"]
         if not isinstance(value, str) or not value or not Path(value).is_absolute():
             raise ValueError("저장 위치가 올바른 절대 경로가 아닙니다.")

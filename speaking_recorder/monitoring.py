@@ -15,6 +15,13 @@ LOW_LATENCY_HOST = "Windows WASAPI"
 FALLBACK_LEVEL_HINT_DBFS = -18.0
 
 
+def _gate_available() -> bool:
+    """The gate lives in the tuner DLL; without it, listening stays plain."""
+    from . import autotune
+
+    return autotune.available()
+
+
 def _hardware(name: str) -> str:
     """'스피커(USB Audio Device)' -> 'USB Audio Device' (the physical device part)."""
     name = name.strip()
@@ -272,7 +279,7 @@ class Monitor:
         On failure the previous level and key stay in effect."""
         if self.using_native:
             self.native.set_tune(level, key, version)
-        elif self.stream is not None and (level or self.gate):
+        elif self.stream is not None and (level or (self.gate and _gate_available())):
             from .autotune import OFF, VER3, AutoTune
 
             if not level:

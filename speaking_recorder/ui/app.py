@@ -78,7 +78,7 @@ class RecorderApp:
         self.noise_gate = load_noise_gate(self.config) if mode is SONG else False
         self.gate_take = False
         if self.monitor is not None:
-            self.monitor.gate = self.noise_gate
+            self.monitor.gate = self.noise_gate and self.autotune_ready
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         actions = {
             "refresh_devices": self.refresh_devices,
@@ -350,7 +350,7 @@ class RecorderApp:
     def set_noise_gate(self, on: bool):
         """The gate switch: applies to what is heard now and to takes started from now on."""
         self.noise_gate = bool(on)
-        self.monitor.set_gate(self.noise_gate)
+        self.monitor.set_gate(self.noise_gate and self.autotune_ready)
         try:
             save_noise_gate(self.config, self.noise_gate)
         except OSError as exc:

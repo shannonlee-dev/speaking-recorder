@@ -194,6 +194,12 @@ class RecorderTests(unittest.TestCase):
         save_noise_gate(config, False)  # a broken file is replaced, not fatal
         self.assertFalse(load_noise_gate(config))
 
+    def test_gate_setting_alone_is_not_a_broken_folder_setting(self):
+        config = self.root / "song-settings.json"
+        save_noise_gate(config, False)  # never chose a folder: default folder, no warning
+        self.assertEqual(load_settings(config), (None, None))
+        self.assertFalse(load_noise_gate(config))
+
     def test_recording_drains_final_callback_and_repeated_runs(self):
         rec = Recorder(FakeAudio())
         paths = []
