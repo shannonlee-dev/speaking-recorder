@@ -992,6 +992,136 @@ class ModeTests(unittest.TestCase):
         self.assertNotIn("하드튠", row)
         song.shutdown()
 
+    def test_badges_tell_tune_from_gate(self):
+        import wave
+
+        song = self.song_app()
+        day = song.folder / "2026-11-29"
+        (day / ".raw").mkdir(parents=True)
+        for path in (day / "gated.wav", day / ".raw" / "gated.wav"):
+            with wave.open(str(path), "wb") as audio:
+                audio.setnchannels(1)
+                audio.setsampwidth(2)
+                audio.setframerate(48000)
+                audio.writeframes(b"\0\0" * 4800)
+        (day / ".raw" / "gated.json").write_text('{"tune": false, "gate": true}', encoding="utf-8")
+        takes = song.view.library
+        takes.refresh()
+        self.wait_for(lambda: takes.records)
+
+        def texts(widget):
+            found = [widget.cget("text")] if widget.winfo_class() == "Label" else []
+            for child in widget.winfo_children():
+                found += texts(child)
+            return found
+
+        row = " ".join(texts(takes.rows))
+        self.assertIn("게이트", row)
+        self.assertNotIn("튠", row)
+        song.shutdown()
+
+    def listening_song(self):
+        from test_monitoring import FakeNative
+
+        song = self.song_app()
+        native = FakeNative()
+        self.give_headphones(song, native)
+        song.autotune_ready = True
+        return song, native
+
+    def test_self_button_listens_without_tune(self):
+        song, native = self.listening_song()
+        buttons = song.view.listen_buttons
+        self.assertEqual(list(buttons), [1, 2, 3, ui_app.SELF])  # SELF after VER3
+        song.toggle_listen(ui_app.SELF)
+        self.assertTrue(song.monitor_on)
+        self.assertEqual(song.monitor.autotune, 0)
+        self.assertEqual(buttons[ui_app.SELF].cget("text"), "ON")
+        self.assertEqual([buttons[v].cget("text") for v in (1, 2, 3)], ["OFF"] * 3)
+        self.assertTrue(song.view.monitor_status.get().startswith("내 목소리 듣는 중"))
+        song.toggle_listen(ui_app.SELF)
+        self.assertFalse(song.monitor_on)
+        self.assertEqual(buttons[ui_app.SELF].cget("text"), "OFF")
+        song.shutdown()
+
+    def test_self_and_versions_are_exclusive(self):
+        song, native = self.listening_song()
+        buttons = song.view.listen_buttons
+        song.toggle_listen(ui_app.SELF)
+        song.toggle_listen(2)
+        self.assertEqual(buttons[2].cget("text"), "ON")
+        self.assertEqual(buttons[ui_app.SELF].cget("text"), "OFF")
+        self.assertEqual(song.monitor.autotune, 1)
+        song.toggle_listen(ui_app.SELF)
+        self.assertEqual(buttons[ui_app.SELF].cget("text"), "ON")
+        self.assertEqual(buttons[2].cget("text"), "OFF")
+        self.assertEqual(song.monitor.autotune, 0)
+        self.assertTrue(song.monitor_on)
+        song.shutdown()
+
+    def test_key_change_while_self_keeps_the_dry_engine(self):
+        song, native = self.listening_song()
+        song.toggle_listen(ui_app.SELF)
+        song.view.key_box.current(10)  # A
+        song.view.key_box.event_generate("<<ComboboxSelected>>")
+        self.root.update()
+        self.assertEqual(song.autotune_key, (9, True))
+        self.assertEqual(native.calls[-1], ("tune", 0, (9, True), 3))  # level 0 on mode3, not engine "SELF"
+        song.shutdown()
+
+    def test_ctrl_i_toggles_self(self):
+        song, native = self.listening_song()
+        self.root.deiconify()
+        self.root.focus_force()
+        self.root.update()
+        self.root.event_generate("<Control-KeyPress-i>")
+        self.root.update()
+        self.assertTrue(song.monitor_on)
+        self.assertEqual(song.view.listen_buttons[ui_app.SELF].cget("text"), "ON")
+        song.shutdown()
+
+    def test_gate_toggle_saves_and_reaches_monitor(self):
+        from speaking_recorder.settings import load_noise_gate
+
+        song, native = self.listening_song()
+        self.assertTrue(song.view.noise_gate_var.get())
+        song.toggle_listen(1)
+        song.view.noise_gate_check.invoke()  # untick
+        self.assertFalse(song.monitor.gate)
+        self.assertEqual([c for c in native.calls if c[0] == "gate"][-1], ("gate", False))
+        self.assertFalse(load_noise_gate(song.config))
+        song.shutdown()
+
+    def test_saved_gate_setting_is_restored(self):
+        from speaking_recorder.settings import save_noise_gate
+
+        save_noise_gate(self.folder / "song-settings.json", False)
+        song = self.song_app()
+        self.assertFalse(song.view.noise_gate_var.get())
+        self.assertFalse(song.monitor.gate)
+        song.shutdown()
+
+    def test_take_started_with_gate_is_gated_even_if_toggled(self):
+        from speaking_recorder import autotune
+
+        song = self.song_app()
+        self.assertTrue(song.autotune_ready)
+        applied = []
+
+        def fake_apply(path, level=autotune.ON, key=None, version=autotune.VER1, gate=False):
+            applied.append(dict(level=level, gate=gate))
+            return path
+
+        with patch.object(autotune, "apply_to_take", side_effect=fake_apply):
+            song.start()
+            self.wait_for(lambda: song.state == "recording")
+            song.view.noise_gate_check.invoke()  # off mid-take: the take keeps its start value
+            song.stop()
+            self.wait_for(lambda: song.state == "idle" and applied)
+            self.wait_for(lambda: song.view.status.get() == "노이즈 게이트 적용 완료")
+        self.assertEqual(applied, [dict(level=autotune.OFF, gate=True)])
+        song.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()
