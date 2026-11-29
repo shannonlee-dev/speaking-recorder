@@ -8,6 +8,7 @@ recording is kept in a hidden ``.raw`` folder next to the tuned take.
 from __future__ import annotations
 
 import ctypes
+import json
 import math
 import os
 import sys
@@ -31,7 +32,7 @@ PRESETS = {
     (VER2, ON): dict(retune_ms=35.0, humanize=30.0, flex=30.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
     (VER2, MAX): dict(retune_ms=20.0, humanize=20.0, flex=20.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
 }
-DLL_VERSION = 7
+DLL_VERSION = 8
 # Saved mode3 takes keep the reverb/delay tail: until the output stays below -60 dBFS,
 # at most 2 s, with the last 50 ms faded out.
 TAIL_MAX_SECONDS = 2.0
@@ -45,6 +46,11 @@ HINT_HIGHPASS_HZ = 90.0
 HINT_PERCENTILE = 0.95
 HINT_RANGE_DB = 20.0
 HINT_FLOOR_DBFS = -50.0
+# Noise gate floor hint for a file render: the 10th percentile of the take's 20 ms frame
+# RMS, within the gate's floor range. Live gating starts from the running floor instead.
+GATE_FRAME_SECONDS = 0.02
+GATE_HINT_PERCENTILE = 0.10
+GATE_FLOOR_MIN_DBFS, GATE_FLOOR_MAX_DBFS = -80.0, -45.0
 NOTE_NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
 
 
@@ -147,13 +153,16 @@ def _load():
         _bind(lib)
         lib.ta_set_level.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         lib.ta_set_level_hint.argtypes = [ctypes.c_void_p, ctypes.c_float]
+        lib.ta_set_gate.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+        lib.ta_set_gate_floor_hint.argtypes = [ctypes.c_void_p, ctypes.c_float]
+        lib.ta_monitor_set_gate.argtypes = [ctypes.c_int32]
         _lib = lib
     return _lib
 
 
 def _bind(lib) -> None:
-    """Declare the C signatures every version-6+ DLL has (the version-7 additions are in
-    _load). Tests also bind the version-6 baseline DLL with it."""
+    """Declare the C signatures every version-6+ DLL has (the version-7 and -8 additions
+    are in _load). Tests also bind the version-6 and -7 baseline DLLs with it."""
     lib.ta_create.argtypes = [ctypes.c_double]
     lib.ta_create.restype = ctypes.c_void_p
     lib.ta_destroy.argtypes = [ctypes.c_void_p]
@@ -193,8 +202,11 @@ class AutoTune:
     """One stream's pitch-correction state. Not thread-safe; one caller at a time."""
 
     def __init__(self, rate: int, level: int = ON, key=None, live: bool = True,
-                 version: int = VER1, level_hint: float | None = None):
-        """level_hint: voiced RMS (dBFS) to start mode3's AutoLevel from (VER3 only)."""
+                 version: int = VER1, level_hint: float | None = None, gate: bool = False,
+                 gate_floor_hint: float | None = None):
+        """level_hint: voiced RMS (dBFS) to start mode3's AutoLevel from (VER3 only).
+        gate: the DLL's noise gate in front of the engine; gate_floor_hint (dBFS) starts its
+        noise floor from the take's level instead of -50 dBFS."""
         self._lib = _load()
         # Live: ~11 ms look-ahead. Files: ~21 ms, slightly cleaner (delay is irrelevant).
         self._handle = self._lib.ta_create_ex(float(rate), 1 if live else 0)
@@ -212,6 +224,10 @@ class AutoTune:
         # Last: selecting the engine (and ta_reset) clears the hint.
         if version == VER3 and level_hint is not None:
             self._lib.ta_set_level_hint(self._handle, level_hint)
+        if gate:
+            self._lib.ta_set_gate(self._handle, 1)
+            if gate_floor_hint is not None:
+                self._lib.ta_set_gate_floor_hint(self._handle, gate_floor_hint)
         self.rate = rate
         self.latency = int(self._lib.ta_latency(self._handle))
 
@@ -291,6 +307,32 @@ def voiced_rms_dbfs(reader, chunk: int = 1 << 16) -> float | None:
     return 10 * math.log10(sum(voiced) / len(voiced))
 
 
+def gate_floor_dbfs(reader, chunk: int = 1 << 16) -> float:
+    """Noise gate floor to start a file render from: the GATE_HINT_PERCENTILE frame of the
+    take's GATE_FRAME_SECONDS RMS (dBFS), clamped to the gate's floor range. Rewinds."""
+    rate = reader.getframerate()
+    frame = max(1, int(rate * GATE_FRAME_SECONDS))
+    levels, carry = [], array("h")
+    while True:
+        data = reader.readframes(chunk)
+        if not data:
+            break
+        samples = array("h")
+        samples.frombytes(data)
+        carry.extend(samples)
+        whole = len(carry) // frame * frame
+        for start in range(0, whole, frame):
+            power = sum(v * v for v in carry[start:start + frame]) / frame / 32768.0 ** 2
+            levels.append(10 * math.log10(power) if power > 0 else GATE_FLOOR_MIN_DBFS)
+        del carry[:whole]
+    reader.rewind()
+    if not levels:
+        return GATE_FLOOR_MIN_DBFS
+    levels.sort()
+    value = levels[min(len(levels) - 1, int(GATE_HINT_PERCENTILE * len(levels)))]
+    return min(GATE_FLOOR_MAX_DBFS, max(GATE_FLOOR_MIN_DBFS, value))
+
+
 def _ring_out(tuner: AutoTune, rate: int) -> bytes:
     """mode3's reverb/delay tail after a take: the chain fed silence, cut after the last
     sample above TAIL_FLOOR_DBFS (at most TAIL_MAX_SECONDS), the end faded to zero. The
@@ -307,18 +349,28 @@ def _ring_out(tuner: AutoTune, rate: int) -> bytes:
 
 
 def tune_file(source: Path, destination: Path, level: int = ON, key=None,
-              chunk: int = 1 << 16, version: int = VER1) -> None:
+              chunk: int = 1 << 16, version: int = VER1, gate: bool = False) -> None:
     """Tune a mono 16-bit WAV; output is time-aligned with the input (latency removed).
 
     VER3 (mode3) starts its AutoLevel from the whole take's voiced level and keeps the
-    reverb/delay tail, so its file can be up to TAIL_MAX_SECONDS longer than the input."""
+    reverb/delay tail, so its file can be up to TAIL_MAX_SECONDS longer than the input.
+    gate: the noise gate in front of the engine, its floor started from the take
+    (gate_floor_dbfs). level OFF with gate renders the gate alone (mode3 at level 0 is the
+    input delayed, bit for bit), same length as the input."""
+    if level == OFF:
+        if not gate:
+            raise ValueError("튠도 게이트도 없는 렌더는 할 수 없습니다.")
+        version = VER3
+    ring_out = version == VER3 and level != OFF
     with wave.open(str(source), "rb") as reader:
         if reader.getnchannels() != 1 or reader.getsampwidth() != 2:
             raise ValueError("모노 16-bit WAV만 하드튠할 수 있습니다.")
         rate = reader.getframerate()
         total = reader.getnframes()
-        hint = voiced_rms_dbfs(reader) if version == VER3 else None
-        tuner = AutoTune(rate, level, key, live=False, version=version, level_hint=hint)
+        hint = voiced_rms_dbfs(reader) if ring_out else None
+        floor = gate_floor_dbfs(reader) if gate else None
+        tuner = AutoTune(rate, level, key, live=False, version=version, level_hint=hint,
+                         gate=gate, gate_floor_hint=floor)
         try:
             with wave.open(str(destination), "wb") as writer:
                 writer.setnchannels(1)
@@ -337,23 +389,25 @@ def tune_file(source: Path, destination: Path, level: int = ON, key=None,
                 # Flush the delay line so the last note is not cut off.
                 tail = tuner.process(bytes(tuner.latency * 2))
                 writer.writeframes(tail[skip:])
-                if version == VER3:
+                if ring_out:
                     writer.writeframes(_ring_out(tuner, rate))
         finally:
             tuner.close()
-    longest = total + (int(TAIL_MAX_SECONDS * rate) if version == VER3 else 0)
+    longest = total + (int(TAIL_MAX_SECONDS * rate) if ring_out else 0)
     with wave.open(str(destination), "rb") as check:
         if not total <= check.getnframes() <= longest:
             raise OSError("하드튠 결과 길이가 원본과 다릅니다.")
 
 
-def apply_to_take(path: Path, level: int = ON, key=None, version: int = VER1) -> Path:
-    """Replace a take with its tuned version; return where the raw original was kept."""
+def apply_to_take(path: Path, level: int = ON, key=None, version: int = VER1,
+                  gate: bool = False) -> Path:
+    """Replace a take with its tuned and/or gated version; return where the raw original
+    was kept. What was applied is recorded next to it (take_processing reads it)."""
     temp = path.with_name(path.name + ".tuning")
     raw_dir = path.parent / RAW_FOLDER
     raw = raw_dir / path.name
     try:
-        tune_file(path, temp, level, key, version=version)
+        tune_file(path, temp, level, key, version=version, gate=gate)
         raw_dir.mkdir(exist_ok=True)
         os.replace(path, raw)
     except BaseException:
@@ -365,11 +419,35 @@ def apply_to_take(path: Path, level: int = ON, key=None, version: int = VER1) ->
         os.replace(raw, path)  # put the original back rather than lose the take
         temp.unlink(missing_ok=True)
         raise
+    try:
+        _record_path(path).write_text(json.dumps({"tune": level != OFF, "gate": gate}),
+                                      encoding="utf-8")
+    except OSError:
+        pass  # the badge then reads "tune", as for takes from before the record existed
     return raw
 
 
+def _record_path(path: Path) -> Path:
+    return path.parent / RAW_FOLDER / (path.stem + ".json")
+
+
+def take_processing(path: Path) -> str | None:
+    """"tune" (tuned, maybe also gated), "gate" (gated only) or None (untouched original).
+    A kept original without a readable record is a take from before the record: "tune"."""
+    if not (path.parent / RAW_FOLDER / path.name).exists():
+        return None
+    try:
+        record = json.loads(_record_path(path).read_text(encoding="utf-8"))
+        if not record.get("tune") and record.get("gate"):
+            return "gate"
+    except (OSError, ValueError, AttributeError):
+        pass
+    return "tune"
+
+
 def is_tuned(path: Path) -> bool:
-    return (path.parent / RAW_FOLDER / path.name).exists()
+    """A processed take (original kept in .raw)."""
+    return take_processing(path) is not None
 
 
 class _Info(ctypes.Structure):
@@ -412,6 +490,9 @@ class NativeMonitor:
 
     def set_gain(self, gain: float) -> None:
         self._lib.ta_monitor_set_gain(gain)
+
+    def set_gate(self, on: bool) -> None:
+        self._lib.ta_monitor_set_gate(1 if on else 0)
 
     def set_tune(self, level: int, key, version: int = VER1) -> None:
         # Engine, preset and tune go out together: the DLL re-snaps VER1 if they arrive alone.

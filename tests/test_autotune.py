@@ -118,6 +118,66 @@ class NoteNameTests(unittest.TestCase):
         self.assertIsNone(autotune.describe_pitch(0))
 
 
+def write_noisy(path, parts, seed=5):
+    """Mono take from (seconds, tone dBFS or None) parts over -65 dBFS Gaussian noise."""
+    import random
+
+    rng = random.Random(seed)
+    noise = 32768 * 10 ** (-65 / 20)
+    samples = []
+    for seconds, tone_db in parts:
+        amp = 0 if tone_db is None else 32768 * 10 ** (tone_db / 20) * math.sqrt(2)
+        start = len(samples)
+        for i in range(int(RATE * seconds)):
+            t = (start + i) / RATE
+            samples.append(max(-32768, min(32767, round(rng.gauss(0, noise) + amp * math.sin(2 * math.pi * 220 * t)))))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+    return len(samples)
+
+
+def rms_dbfs(path, start, end):
+    with wave.open(str(path), "rb") as r:
+        r.setpos(int(start * RATE))
+        data = r.readframes(int((end - start) * RATE))
+    values = struct.unpack(f"<{len(data) // 2}h", data)
+    return 10 * math.log10(sum(v * v for v in values) / len(values) / 32768 ** 2 + 1e-20)
+
+
+class GateRecordTests(unittest.TestCase):
+    def test_gate_floor_hint_clamps(self):
+        with TemporaryDirectory() as temp:
+            silent, loud = Path(temp) / "silent.wav", Path(temp) / "loud.wav"
+            with wave.open(str(silent), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(RATE)
+                w.writeframes(bytes(RATE * 2))
+            write_tone(loud, 220.0, seconds=1.0, amplitude=1500)  # about -30 dBFS
+            for path, expected in ((silent, -80.0), (loud, -45.0)):
+                with wave.open(str(path), "rb") as reader:
+                    self.assertEqual(autotune.gate_floor_dbfs(reader), expected)
+                    self.assertEqual(reader.tell(), 0)  # rewound for the render
+
+    def test_legacy_raw_without_record_is_tune(self):
+        with TemporaryDirectory() as temp:
+            take = Path(temp) / "take.wav"
+            write_tone(take, 220.0, seconds=0.1)
+            self.assertIsNone(autotune.take_processing(take))
+            self.assertFalse(autotune.is_tuned(take))
+            (take.parent / ".raw").mkdir()
+            write_tone(take.parent / ".raw" / "take.wav", 220.0, seconds=0.1)
+            self.assertEqual(autotune.take_processing(take), "tune")
+            self.assertTrue(autotune.is_tuned(take))
+            (take.parent / ".raw" / "take.json").write_text('{"tune": false, "gate": true}', encoding="utf-8")
+            self.assertEqual(autotune.take_processing(take), "gate")
+            (take.parent / ".raw" / "take.json").write_text("not json", encoding="utf-8")
+            self.assertEqual(autotune.take_processing(take), "tune")
+
+
 class _OldLib:
     """Stand-in for an older ta_autotune.dll: version 5 lacks engine selection, version 6
     lacks the mode3 level calls."""
@@ -125,7 +185,8 @@ class _OldLib:
     MISSING = {
         5: ("ta_set_engine", "ta_set_classic", "ta_monitor_set_engine", "ta_monitor_set_classic",
             "ta_set_level", "ta_set_level_hint"),
-        6: ("ta_set_level", "ta_set_level_hint"),
+        6: ("ta_set_level", "ta_set_level_hint", "ta_set_gate", "ta_set_gate_floor_hint", "ta_monitor_set_gate"),
+        7: ("ta_set_gate", "ta_set_gate_floor_hint", "ta_monitor_set_gate"),
     }
 
     def __init__(self, version=5):
@@ -152,7 +213,7 @@ class OldDllTests(unittest.TestCase):
         """A DLL without the new symbols makes song mode fall back instead of raising."""
         from unittest.mock import patch
 
-        for version in (5, 6):
+        for version in (5, 6, 7):
             with self.subTest(version=version), patch.object(autotune, "_lib", None), \
                     patch.object(autotune.sys, "platform", "win32"), \
                     patch.object(autotune.ctypes, "CDLL", return_value=_OldLib(version)):
@@ -287,9 +348,63 @@ class AutoTuneTests(unittest.TestCase):
         self.assertEqual(len(tuner.process(bytes(960))), 960)
         tuner.close()
 
-    def test_dll_is_version_7(self):
-        self.assertEqual(autotune._load().ta_version(), 7)
+    def test_dll_is_version_8(self):
+        self.assertEqual(autotune._load().ta_version(), 8)
         self.assertEqual(autotune.AutoTune(RATE, version=autotune.VER3).latency, 59)
+
+    def test_gate_off_matches_v7(self):
+        """With the gate off, every version renders byte-identical to the version-7 DLL."""
+        import ctypes
+        import shutil
+        import _ctypes
+        from unittest.mock import patch
+
+        baseline = Path(__file__).resolve().parents[1] / ".superpowers" / "testdata" / "baseline-v7" / "ta_autotune.dll"
+        if not baseline.exists():
+            self.skipTest("baseline-v7 DLL not available")
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = folder / "sing.wav"
+            write_voice(source, seconds=1.0)
+            copy = folder / "ta_autotune_v7.dll"
+            shutil.copyfile(baseline, copy)
+            old = ctypes.CDLL(str(copy))
+            try:
+                old.ta_version.restype = ctypes.c_int
+                self.assertEqual(old.ta_version(), 7)
+                autotune._bind(old)
+                old.ta_set_level.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+                old.ta_set_level_hint.argtypes = [ctypes.c_void_p, ctypes.c_float]
+                for version in (autotune.VER1, autotune.VER2, autotune.VER3):
+                    with self.subTest(version=version):
+                        new_out, old_out = folder / "new.wav", folder / "old.wav"
+                        autotune.tune_file(source, new_out, autotune.ON, version=version)
+                        with patch.object(autotune, "_lib", old):
+                            autotune.tune_file(source, old_out, autotune.ON, version=version)
+                        self.assertEqual(new_out.read_bytes(), old_out.read_bytes())
+            finally:
+                _ctypes.FreeLibrary(old._handle)
+
+    def test_gate_only_take_quiets_noise_and_keeps_voice(self):
+        with TemporaryDirectory() as temp:
+            take = Path(temp) / "take.wav"
+            frames = write_noisy(take, [(1.0, None), (1.0, -20.0), (1.0, None)])
+            original = take.read_bytes()
+            raw = autotune.apply_to_take(take, autotune.OFF, gate=True)
+            self.assertEqual(raw.read_bytes(), original)
+            with wave.open(str(take), "rb") as r:
+                self.assertEqual(r.getnframes(), frames)
+            self.assertLessEqual(rms_dbfs(take, 2.5, 3.0), -90.0)
+            self.assertLessEqual(abs(rms_dbfs(take, 1.25, 1.75) - rms_dbfs(raw, 1.25, 1.75)), 0.5)
+            self.assertEqual(autotune.take_processing(take), "gate")
+
+    def test_tuned_and_gated_take_is_tune(self):
+        with TemporaryDirectory() as temp:
+            take = Path(temp) / "take.wav"
+            write_tone(take, 226.0)
+            autotune.apply_to_take(take, autotune.ON, gate=True)
+            self.assertEqual(autotune.take_processing(take), "tune")
+            self.assertLess(abs(1200 * math.log2(measure_hz(take) / 220.0)), 10)
 
     def test_ver3_selects_mode3_with_level_then_hint(self):
         from unittest.mock import patch
