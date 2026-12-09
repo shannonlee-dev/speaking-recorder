@@ -136,7 +136,7 @@ class TakeRecordTests(unittest.TestCase):
 
 
 class _OldLib:
-    """Stand-in for an older ta_autotune.dll: version 5 lacks engine selection, version 6
+    """Stand-in for an older ta_tune.dll: version 5 lacks engine selection, version 6
     lacks the mode3 level calls, version 7 the gate, version 8 the MR capture, version 9
     the out-of-key mode and the tap timing, version 10 the mix."""
 
@@ -413,7 +413,7 @@ class AutoTuneTests(unittest.TestCase):
         """VER1 takes are byte-identical to the version-6 DLL (engine 0 untouched); VER2 still tunes.
 
         VER2 is no longer compared byte-for-byte: the 2026-11-28 DLL fixed "ignore vibrato"
-        flipping notes on wide (+-60c) off-centre vibrato (trap-autotune "fix: VER2
+        flipping notes on wide (+-60c) off-centre vibrato (vocal-tune-engine "fix: VER2
         ignore-vibrato no longer flips on wide off-centre vibrato"), which deliberately
         changes VER2 output. VER2 must still pull a 20c-sharp tone onto A3 and keep a
         +-60c vibrato sung 20c sharp centred on A3 (the version-6 DLL left it ~30c sharp).

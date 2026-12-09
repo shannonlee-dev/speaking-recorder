@@ -1,4 +1,4 @@
-"""Pitch correction ("튠") through the native trap-autotune DLL.
+"""Pitch correction ("튠") through the native vocal-tune-engine DLL.
 
 The same DSP runs live (monitoring) and offline (saved takes), so a take sounds exactly
 like what the singer heard. Versions: VER1 hard tune, VER2 gentle Classic tune, VER3

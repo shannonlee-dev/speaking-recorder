@@ -1,4 +1,4 @@
-"""ctypes binding of ta_autotune.dll (trap-autotune, C ABI version 9).
+"""ctypes binding of ta_tune.dll (vocal-tune-engine, C ABI version 9).
 
 The DLL holds every tune engine, the low-latency WASAPI monitor and the backing-track
 capture. AutoTune tunes one stream (live fallback or a saved take); NativeMonitor runs the
@@ -46,8 +46,8 @@ def _classic(version: int, level: int):
 
 def _dll_path() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(sys._MEIPASS) / "tune" / "ta_autotune.dll"
-    return Path(__file__).resolve().parent / "ta_autotune.dll"
+        return Path(sys._MEIPASS) / "tune" / "ta_tune.dll"
+    return Path(__file__).resolve().parent / "ta_tune.dll"
 
 
 def _load():
