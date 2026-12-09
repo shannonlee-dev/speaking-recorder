@@ -1,4 +1,4 @@
-"""Translate user actions and recording events into desktop state."""
+"""The controller both modes share: user actions and recording events in, view state out."""
 
 from __future__ import annotations
 
@@ -8,12 +8,11 @@ import threading
 import time
 from pathlib import Path
 
-from .. import autotune
-from ..devices import microphone_choices
-from ..modes import ENGLISH, SONG, Mode
-from ..monitoring import Monitor, output_choices
-from ..recording import Recorder, RecordingResult
-from ..settings import load_settings, save_settings
+from .. import tune
+from ..config import ENGLISH, SONG, Mode, load_settings, save_settings
+from ..core.devices import microphone_choices, output_choices
+from ..core.monitor import Monitor
+from ..core.recorder import Recorder, RecordingResult
 from ..windows import (
     desktop_folder,
     microphone_access_issue,
@@ -22,17 +21,17 @@ from ..windows import (
     settings_file,
     stop_playback,
 )
-from .song_view import LISTEN_OFF, SELF, SongView
-from .view import RecorderView
+from .english import RecorderView
+from .song import LISTEN_OFF, SELF, SongView
 
 # Input-clipping warning on the status line (it covers the status for CLIP_HOLD seconds).
 CLIP_WARNING = "입력이 너무 커요 · 오인페 GAIN을 낮춰 주세요"
 CLIP_THRESHOLD = 0.891  # -1 dBFS
 CLIP_HOLD = 3.0  # seconds the warning stays up
 # What the status line and dialogs call each tune version; VER1 keeps its old name.
-TUNE_NAMES = {autotune.VER1: "하드튠", autotune.VER2: "VER2", autotune.VER3: "VER3"}
+TUNE_NAMES = {tune.VER1: "하드튠", tune.VER2: "VER2", tune.VER3: "VER3"}
 # Ctrl+T / Ctrl+Y / Ctrl+U pick VER1 / VER2 / VER3; Ctrl+I is SELF (the dry voice).
-VERSION_SHORTCUTS = {"t": autotune.VER1, "y": autotune.VER2, "u": autotune.VER3, "i": SELF}
+VERSION_SHORTCUTS = {"t": tune.VER1, "y": tune.VER2, "u": tune.VER3, "i": SELF}
 
 
 class RecorderApp:
@@ -58,17 +57,17 @@ class RecorderApp:
         if mode is SONG:
             # The low-latency C++ monitor needs the real sound card, not a test double.
             native = None
-            if getattr(audio, "__name__", "") == "sounddevice" and autotune.available():
-                native = autotune.NativeMonitor()
+            if getattr(audio, "__name__", "") == "sounddevice" and tune.available():
+                native = tune.NativeMonitor()
             self.monitor = Monitor(audio, native)
         self.recording_via_monitor = False
         self.monitor_on = False
         # Song mode: pitch correction for live monitoring and for the saved take.
-        self.autotune_ready = mode is SONG and autotune.available()
-        self.autotune_version = autotune.VER1  # the one version shown ON/MAX (or last chosen)
-        self.autotune_level = autotune.OFF
-        self.tune_take = autotune.OFF
-        self.tune_version_take = autotune.VER1
+        self.autotune_ready = mode is SONG and tune.available()
+        self.autotune_version = tune.VER1  # the one version shown ON/MAX (or last chosen)
+        self.autotune_level = tune.OFF
+        self.tune_take = tune.OFF
+        self.tune_version_take = tune.VER1
         self.autotune_key = None  # (tonic, minor) chosen to match the beat; None = automatic
         self.take_key = None
         self.tune_events = queue.Queue()
@@ -158,7 +157,6 @@ class RecorderApp:
                "    VER3 = mode3 믹싱 체인: 잡음 정리 → 튠 → 컴프·EQ → 리버브\n"
                "    (MAX는 하드튠 + 딜레이), 저장 파일엔 잔향 꼬리 최대 2초\n"
                "Ctrl+I  SELF (튠 없이 내 목소리 듣기)\n"
-               "    노이즈 게이트: 노래 사이 조용한 구간을 30 dB 줄임 (듣기·저장 모두)\n"
                if self.monitor is not None else "")
             + "F5  마이크 새로 고침\n"
             "F1  단축키 안내\n\n"
@@ -297,7 +295,7 @@ class RecorderApp:
                 self.reset_tune_level()
                 self.update_buttons()
 
-    def toggle_listen(self, version: int = autotune.VER1):
+    def toggle_listen(self, version: int = tune.VER1):
         """Listen button of one tune version (VER1 hard tune; VER2 Classic preset; VER3 mode3 pro vocal chain).
         Pressing another version (or any while all are OFF) switches to it at ON; pressing the
         version that is on steps ON -> MAX -> OFF. ON/MAX play the tuned voice in the
@@ -312,22 +310,22 @@ class RecorderApp:
             # The dry voice through the app: tuning off (mode3 at level 0).
             if self.autotune_ready:
                 try:
-                    self.monitor.set_autotune(autotune.OFF, self.autotune_key, autotune.VER3)
+                    self.monitor.set_autotune(tune.OFF, self.autotune_key, tune.VER3)
                 except OSError as exc:
                     messagebox.showerror("SELF 시작 실패", str(exc), parent=self.root)
                     return
-            level, listen = autotune.OFF, not (self.monitor_on and same)
+            level, listen = tune.OFF, not (self.monitor_on and same)
         elif self.autotune_ready:
-            level = (self.autotune_level + 1) % 3 if same and self.autotune_level else autotune.ON
+            level = (self.autotune_level + 1) % 3 if same and self.autotune_level else tune.ON
             try:
                 self.monitor.set_autotune(level, self.autotune_key, version)
             except OSError as exc:
                 messagebox.showerror(f"{TUNE_NAMES[version]} 시작 실패", str(exc),
                                      parent=self.root)
                 return
-            listen = level != autotune.OFF
+            listen = level != tune.OFF
         else:
-            level, listen = autotune.OFF, not (self.monitor_on and same)
+            level, listen = tune.OFF, not (self.monitor_on and same)
         self.autotune_version = version
         self.autotune_level = level
         if listen != self.monitor_on:
@@ -342,11 +340,11 @@ class RecorderApp:
         """Listening stopped on its own: show OFF, as nothing tuned is heard any more.
         The version stays chosen. A take already recording keeps the version and level it
         started with (tune_version_take, tune_take)."""
-        if self.autotune_level == autotune.OFF:
+        if self.autotune_level == tune.OFF:
             return
-        self.autotune_level = autotune.OFF
+        self.autotune_level = tune.OFF
         try:
-            self.monitor.set_autotune(autotune.OFF, self.autotune_key, self.autotune_version)
+            self.monitor.set_autotune(tune.OFF, self.autotune_key, self.autotune_version)
         except OSError:
             pass
 
@@ -354,7 +352,7 @@ class RecorderApp:
         from tkinter import messagebox
 
         # SELF listens on mode3 at level 0 (dry); it is not an engine of its own.
-        version = autotune.VER3 if self.autotune_version == SELF else self.autotune_version
+        version = tune.VER3 if self.autotune_version == SELF else self.autotune_version
         try:
             self.monitor.set_autotune(self.autotune_level, key, version)
         except OSError as exc:
@@ -363,7 +361,7 @@ class RecorderApp:
         self.autotune_key = key
         self.update_buttons()
 
-    def begin_tuning(self, path, level, key, version=autotune.VER1):
+    def begin_tuning(self, path, level, key, version=tune.VER1):
         self.state = "tuning"
         self.tuning_name = TUNE_NAMES[version]
         self.view.status.set(f"{self.tuning_name} 적용 중…")
@@ -372,7 +370,7 @@ class RecorderApp:
 
         def work():
             try:
-                autotune.apply_to_take(path, level=level, key=key, version=version)
+                tune.apply_to_take(path, level=level, key=key, version=version)
                 events.put((path, None))
             except Exception as exc:
                 events.put((path, str(exc)))

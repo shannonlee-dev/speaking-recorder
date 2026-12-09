@@ -1,28 +1,21 @@
-"""Hard-tune pitch correction through the native trap-autotune DLL (C ABI).
+"""ctypes binding of ta_autotune.dll (trap-autotune, C ABI version 8).
 
-The same DSP runs live (monitoring) and offline (saved takes), so a take sounds
-exactly like what the singer heard. Saving never risks the original: the raw
-recording is kept in a hidden ``.raw`` folder next to the tuned take.
+The DLL holds every tune engine and the low-latency WASAPI monitor. AutoTune tunes one
+stream (live fallback or a saved take); NativeMonitor runs the whole live path in the
+DLL's audio thread; NativeCaptureAudio lets the recorder take the monitor's samples.
 """
 
 from __future__ import annotations
 
 import ctypes
-import json
-import math
-import os
 import sys
 import threading
 import time
-import wave
-from array import array
 from pathlib import Path
 
-RAW_FOLDER = ".raw"
 # Levels shown in the app. MAX snaps to the key detected from the singing, so the
 # voice jumps in bigger, more mechanical steps (the hard trap-vocal sound).
 OFF, ON, MAX = 0, 1, 2
-LABELS = {OFF: "OFF", ON: "ON", MAX: "MAX"}
 # Versions: VER1 = the original hard tune (engine 0); VER2 = gentle Classic tune (engine 1);
 # VER3 = mode3, a mixed vocal chain (cleanup -> Classic tune -> mixing -> reverb/delay ->
 # limiter, engine 2) whose ON/MAX presets are fixed inside the DLL.
@@ -33,87 +26,9 @@ PRESETS = {
     (VER2, MAX): dict(retune_ms=20.0, humanize=20.0, flex=20.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
 }
 DLL_VERSION = 8
-# Saved mode3 takes keep the reverb/delay tail: until the output stays below -60 dBFS,
-# at most 2 s, with the last 50 ms faded out.
-TAIL_MAX_SECONDS = 2.0
-TAIL_FLOOR_DBFS = -60.0
-TAIL_FADE_SECONDS = 0.05
-# The chain's AutoLevel starts from the voiced RMS of the whole take, measured like its own
-# detector hears it: high-passed at 90 Hz, 20 ms frames, only frames within HINT_RANGE_DB of
-# the take's loud end (95th-percentile frame) and at HINT_FLOOR_DBFS or more. Takes start
-# with headphone beat bleed; a fixed gate let its drum hits through and set the level.
-HINT_HIGHPASS_HZ = 90.0
-HINT_PERCENTILE = 0.95
-HINT_RANGE_DB = 20.0
-HINT_FLOOR_DBFS = -50.0
-NOTE_NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
 
 
-SOLFEGE = ["도", "도#", "레", "레#", "미", "파", "파#", "솔", "솔#", "라", "라#", "시"]
-LETTERS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
-
-
-def note_label(midi: int) -> str:
-    """Korean vocal convention: middle C (C4) = 2옥타브 도, G3 = 1옥타브 솔, A4 = 2옥타브 라."""
-    return f"{midi // 12 - 3}옥타브 {SOLFEGE[midi % 12]}"
-
-
-def letter_name(midi: int) -> str:
-    return f"{LETTERS[midi % 12]}{midi // 12 - 1}"
-
-
-def describe_pitch(hz: float):
-    """Nearest note of a frequency: midi, Korean label, letter name, cents off, advice."""
-    if not hz or hz <= 0:
-        return None
-    exact = 69 + 12 * math.log2(hz / 440.0)
-    midi = round(exact)
-    cents = round((exact - midi) * 100)
-    if abs(cents) <= 10:
-        advice = "정확해요"
-    elif cents > 0:
-        advice = "조금 높아요" if cents <= 25 else "높아요"
-    else:
-        advice = "조금 낮아요" if cents >= -25 else "낮아요"
-    return {"midi": midi, "exact": exact, "label": note_label(midi), "letter": letter_name(midi),
-            "hz": hz, "cents": cents, "advice": advice}
-
-
-def key_name(key) -> str:
-    """(tonic, minor) -> 'A Minor'; None -> '자동'."""
-    if key is None:
-        return "자동"
-    tonic, minor = key
-    return f"{NOTE_NAMES[tonic]} {'Minor' if minor else 'Major'}"
-
-
-def scale_notes(key) -> str:
-    """Notes a beat key snaps to, plus the key that uses exactly the same notes.
-
-    Natural minor and its relative major share all 7 notes, so they tune identically.
-    """
-    tonic, minor = key
-    major = (tonic + 3) % 12 if minor else tonic
-    steps = [0, 2, 3, 5, 7, 8, 10] if minor else [0, 2, 4, 5, 7, 9, 11]
-    # Proper spelling: each degree gets its own letter (A major -> G#, not Ab).
-    letters, naturals = "CDEFGAB", [0, 2, 4, 5, 7, 9, 11]
-    first = letters.index(NOTE_NAMES[tonic][0])
-    spelled = []
-    for degree, step in enumerate(steps):
-        letter = (first + degree) % 7
-        shift = ((tonic + step) - naturals[letter]) % 12
-        spelled.append(letters[letter] + {0: "", 1: "#", 2: "##", 11: "b", 10: "bb"}[shift])
-    notes = " ".join(spelled)
-    twin = f"{NOTE_NAMES[major]} Major" if minor else f"{NOTE_NAMES[(major + 9) % 12]} Minor"
-    return f"{notes}  ·  {twin}와 같은 음"
-
-
-def notes_name(major_tonic: int) -> str:
-    """Notes in use (major-scale tonic) as both names: 'C Major / A Minor'."""
-    if major_tonic < 0:
-        return ""
-    return f"{NOTE_NAMES[major_tonic]} Major / {NOTE_NAMES[(major_tonic + 9) % 12]} Minor"
-_lib = None
+_lib = None  # the loaded DLL, once
 
 
 class _ClassicParams(ctypes.Structure):
@@ -130,8 +45,8 @@ def _classic(version: int, level: int):
 
 def _dll_path() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(sys._MEIPASS) / "native" / "ta_autotune.dll"
-    return Path(__file__).resolve().parent / "native" / "ta_autotune.dll"
+        return Path(sys._MEIPASS) / "tune" / "ta_autotune.dll"
+    return Path(__file__).resolve().parent / "ta_autotune.dll"
 
 
 def _load():
@@ -246,160 +161,6 @@ class AutoTune:
             self.close()
         except Exception:
             pass
-
-
-def _highpass(rate: int, hz: float):
-    """2nd-order Butterworth high-pass coefficients (b0, b1, b2, a1, a2), RBJ cookbook."""
-    w = 2 * math.pi * hz / rate
-    alpha, c = math.sin(w) / math.sqrt(2), math.cos(w)
-    a0 = 1 + alpha
-    return ((1 + c) / 2 / a0, -(1 + c) / a0, (1 + c) / 2 / a0, -2 * c / a0, (1 - alpha) / a0)
-
-
-def voiced_rms_dbfs(reader, chunk: int = 1 << 16) -> float | None:
-    """Voiced RMS (dBFS) of a whole mono 16-bit WAV for mode3's AutoLevel: high-passed at
-    HINT_HIGHPASS_HZ, power mean of the 20 ms frames within HINT_RANGE_DB of the
-    HINT_PERCENTILE frame and at HINT_FLOOR_DBFS or more. None when no frame is that loud.
-    Rewinds the reader."""
-    rate = reader.getframerate()
-    size = max(1, rate // 50)
-    b0, b1, b2, a1, a2 = _highpass(rate, HINT_HIGHPASS_HZ)
-    z1 = z2 = acc = 0.0
-    k = 0
-    powers = []  # mean square per frame, full scale = 1
-    norm = 1.0 / (size * 32768.0 ** 2)
-    while True:
-        data = reader.readframes(chunk)
-        if not data:
-            break
-        for x in array("h", data):
-            y = b0 * x + z1
-            z1 = b1 * x - a1 * y + z2
-            z2 = b2 * x - a2 * y
-            acc += y * y
-            k += 1
-            if k == size:
-                powers.append(acc * norm)
-                acc, k = 0.0, 0
-    reader.rewind()
-    if not powers:
-        return None
-    top = sorted(powers)[int(HINT_PERCENTILE * (len(powers) - 1))]
-    gate = max(top * 10 ** (-HINT_RANGE_DB / 10), 10 ** (HINT_FLOOR_DBFS / 10))
-    voiced = [p for p in powers if p >= gate]
-    if not voiced:
-        return None
-    return 10 * math.log10(sum(voiced) / len(voiced))
-
-
-def _ring_out(tuner: AutoTune, rate: int) -> bytes:
-    """mode3's reverb/delay tail after a take: the chain fed silence, cut after the last
-    sample above TAIL_FLOOR_DBFS (at most TAIL_MAX_SECONDS), the end faded to zero. The
-    chain is causal, so rendering the whole limit and trimming equals stopping there."""
-    samples = array("h", tuner.process(bytes(int(TAIL_MAX_SECONDS * rate) * 2)))
-    floor = 32768 * 10 ** (TAIL_FLOOR_DBFS / 20)
-    end = next((i + 1 for i in range(len(samples) - 1, -1, -1) if abs(samples[i]) > floor), 0)
-    del samples[end:]
-    fade = min(end, int(TAIL_FADE_SECONDS * rate))
-    for j in range(fade):
-        i = end - fade + j
-        samples[i] = int(samples[i] * (fade - 1 - j) / fade)
-    return samples.tobytes()
-
-
-def tune_file(source: Path, destination: Path, level: int = ON, key=None,
-              chunk: int = 1 << 16, version: int = VER1) -> None:
-    """Tune a mono 16-bit WAV; output is time-aligned with the input (latency removed).
-
-    VER3 (mode3) starts its AutoLevel from the whole take's voiced level and keeps the
-    reverb/delay tail, so its file can be up to TAIL_MAX_SECONDS longer than the input."""
-    if level == OFF:
-        raise ValueError("튠 없는 렌더는 할 수 없습니다.")
-    ring_out = version == VER3
-    with wave.open(str(source), "rb") as reader:
-        if reader.getnchannels() != 1 or reader.getsampwidth() != 2:
-            raise ValueError("모노 16-bit WAV만 하드튠할 수 있습니다.")
-        rate = reader.getframerate()
-        total = reader.getnframes()
-        hint = voiced_rms_dbfs(reader) if ring_out else None
-        tuner = AutoTune(rate, level, key, live=False, version=version, level_hint=hint)
-        try:
-            with wave.open(str(destination), "wb") as writer:
-                writer.setnchannels(1)
-                writer.setsampwidth(2)
-                writer.setframerate(rate)
-                skip = tuner.latency * 2
-                while True:
-                    data = reader.readframes(chunk)
-                    if not data:
-                        break
-                    out = tuner.process(data)
-                    if skip:
-                        cut = min(skip, len(out))
-                        out, skip = out[cut:], skip - cut
-                    writer.writeframes(out)
-                # Flush the delay line so the last note is not cut off.
-                tail = tuner.process(bytes(tuner.latency * 2))
-                writer.writeframes(tail[skip:])
-                if ring_out:
-                    writer.writeframes(_ring_out(tuner, rate))
-        finally:
-            tuner.close()
-    longest = total + (int(TAIL_MAX_SECONDS * rate) if ring_out else 0)
-    with wave.open(str(destination), "rb") as check:
-        if not total <= check.getnframes() <= longest:
-            raise OSError("하드튠 결과 길이가 원본과 다릅니다.")
-
-
-def apply_to_take(path: Path, level: int = ON, key=None, version: int = VER1) -> Path:
-    """Replace a take with its tuned version; return where the raw original
-    was kept. What was applied is recorded next to it (take_processing reads it)."""
-    temp = path.with_name(path.name + ".tuning")
-    raw_dir = path.parent / RAW_FOLDER
-    raw = raw_dir / path.name
-    try:
-        tune_file(path, temp, level, key, version=version)
-        raw_dir.mkdir(exist_ok=True)
-        os.replace(path, raw)
-    except BaseException:
-        temp.unlink(missing_ok=True)
-        raise
-    try:
-        os.replace(temp, path)
-    except OSError:
-        os.replace(raw, path)  # put the original back rather than lose the take
-        temp.unlink(missing_ok=True)
-        raise
-    try:
-        _record_path(path).write_text(json.dumps({"tune": True}),
-                                      encoding="utf-8")
-    except OSError:
-        pass  # the badge then reads "tune", as for takes from before the record existed
-    return raw
-
-
-def _record_path(path: Path) -> Path:
-    return path.parent / RAW_FOLDER / (path.stem + ".json")
-
-
-def take_processing(path: Path) -> str | None:
-    """"tune" (tuned), "gate" (gated only, by the removed noise gate) or None (untouched
-    original). A kept original without a readable record is a take from before the record:
-    "tune"."""
-    if not (path.parent / RAW_FOLDER / path.name).exists():
-        return None
-    try:
-        record = json.loads(_record_path(path).read_text(encoding="utf-8"))
-        if not record.get("tune") and record.get("gate"):
-            return "gate"
-    except (OSError, ValueError, AttributeError):
-        pass
-    return "tune"
-
-
-def is_tuned(path: Path) -> bool:
-    """A processed take (original kept in .raw)."""
-    return take_processing(path) is not None
 
 
 class _Info(ctypes.Structure):

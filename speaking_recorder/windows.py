@@ -1,4 +1,4 @@
-"""Adapt Windows desktop, privacy, playback and display APIs."""
+"""Windows APIs the app needs: known folders, microphone privacy, DPI, playback, Recycle Bin."""
 
 from __future__ import annotations
 
@@ -82,14 +82,9 @@ def desktop_folder() -> Path:
     return windows_folder("B4BFCC3A-DB2C-424C-B029-7FE99A87C641")
 
 
-def settings_file(name: str = "settings.json") -> Path:
-    local = windows_folder("F1B32785-6FBA-4FCF-9D55-7B8E7F157091")
-    current = local / "SpeakingRecorder" / name
-    if name != "settings.json":
-        return current
-    # Preserve the save location configured by earlier releases.
-    legacy = local / "OPIcRecorder" / "settings.json"
-    return legacy if not current.exists() and legacy.exists() else current
+def settings_file(name: str) -> Path:
+    """%LOCALAPPDATA%\\SpeakingRecorder\\<name>."""
+    return windows_folder("F1B32785-6FBA-4FCF-9D55-7B8E7F157091") / "SpeakingRecorder" / name
 
 
 def enable_dpi_awareness() -> None:

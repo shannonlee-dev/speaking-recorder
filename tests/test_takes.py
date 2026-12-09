@@ -4,8 +4,10 @@ import unittest
 import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from speaking_recorder.library import scan_recordings
+from speaking_recorder.core.takes import scan_recordings
+
 
 class LibraryTests(unittest.TestCase):
     def test_nested_wav_metadata_and_invalid_files(self):

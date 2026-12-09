@@ -2,7 +2,7 @@ param(
     [string]$FolderPath = (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Speaking_Recordings')
 )
 $ErrorActionPreference = 'Stop'
-$iconSource = Join-Path $PSScriptRoot 'assets\speaking-recordings.ico'
+$iconSource = Join-Path $PSScriptRoot '..\assets\speaking-recordings.ico'
 if (-not (Test-Path -LiteralPath $iconSource -PathType Leaf)) {
     throw "Icon not found: $iconSource"
 }

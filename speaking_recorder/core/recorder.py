@@ -68,7 +68,7 @@ class Recorder:
         errors: list[str] = []
         disk_failed = False
 
-        def callback(indata, frames, timing, status):
+        def callback(indata, _frames, _time, status):
             nonlocal last_callback, fault_message
             last_callback = time.monotonic()
             data = b""

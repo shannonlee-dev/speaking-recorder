@@ -22,7 +22,7 @@ if not exist "dist\Speaking_Recorder.exe" goto failed
 "%SPEAKING_PYTHON%" scripts\package_release.py
 if errorlevel 1 goto failed
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-shortcut.ps1" -ExecutablePath "%~dp0dist\Speaking_Recorder.exe"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install-shortcut.ps1" -ExecutablePath "%~dp0dist\Speaking_Recorder.exe"
 if errorlevel 1 goto shortcut_error
 echo.
 echo Build succeeded: %~dp0dist\Speaking_Recorder.exe

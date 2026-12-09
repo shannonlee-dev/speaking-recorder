@@ -1,9 +1,11 @@
-"""A light, card-based audio library with asynchronous discovery."""
+"""English mode's library: light, paged recording cards, scanned in the background."""
+
 import queue
 import threading
 import tkinter as tk
-from tkinter import ttk, messagebox
-from ..library import scan_recordings
+from tkinter import messagebox, ttk
+
+from ..core.takes import scan_recordings
 from ..windows import play_file, recycle_file, set_playback_volume, stop_playback
 
 BG = '#ffffff'
@@ -145,7 +147,7 @@ class LibraryView(tk.Frame):
         return [r for r in self.records if self.query.get().casefold() in r.path.name.casefold()
                 and (self.date.get() == '모든 날짜' or self.date.get() == r.date)]
 
-    def filter_changed(self, *args):
+    def filter_changed(self, *_):
         self.page = 0
         self.render()
 
@@ -200,16 +202,17 @@ class LibraryView(tk.Frame):
         self.selected = path
         self.track.config(text=path.name)
         # Update selection without destroying the widget receiving double-clicks.
-        for card, r in zip(self.cards.winfo_children(), self.filtered()[self.page*5:self.page*5+5]):
+        for card, r in zip(self.cards.winfo_children(), self.filtered()[self.page*5:self.page*5+5],
+                           strict=False):
             if isinstance(card, tk.Frame):
                 selected = r.path == path
                 color = '#f0ebf8' if selected else CARD
                 card.config(highlightbackground=ACCENT if selected else CARD)
-                def recolor(widget):
+                def recolor(widget, color):
                     widget.config(bg=color)
                     for child in widget.winfo_children():
-                        recolor(child)
-                recolor(card)
+                        recolor(child, color)
+                recolor(card, color)
                 card.winfo_children()[0].config(text='▶' if selected else '♫',
                                                fg=ACCENT if selected else '#8c78b6')
         self.set_idle(self.idle)

@@ -4,21 +4,10 @@ from __future__ import annotations
 
 import math
 
-from ..metadata import APP_NAME
-from ..modes import ENGLISH, SONG
-from .view import center_window, set_app_icon
+from ..config import APP_NAME, ENGLISH, SONG
+from .theme import GOLD, INK, IVORY, RED, center_window, hex_mix, set_app_icon
 
-IVORY = "#f3efe6"
-INK = "#121214"
-ENGLISH_ACCENT = "#c4553b"
-SONG_ACCENT = "#d6b170"
 FRAME_MS = 30
-
-
-def _hex_mix(a: str, b: str, amount: float) -> str:
-    ca = [int(a[i : i + 2], 16) for i in (1, 3, 5)]
-    cb = [int(b[i : i + 2], 16) for i in (1, 3, 5)]
-    return "#" + "".join(f"{round(x + (y - x) * amount):02x}" for x, y in zip(ca, cb))
 
 
 class ModeLauncher:
@@ -35,7 +24,6 @@ class ModeLauncher:
         sans = next((f for f in ("Segoe UI", "Arial") if f in families), "Helvetica")
         self.title_font = (serif, 54, "italic")
         self.kicker_font = (sans, 9)
-        self.hint_font = ("맑은 고딕", 10)
         root.title(APP_NAME)
         set_app_icon(root)
         root.configure(background=INK)
@@ -109,7 +97,7 @@ class ModeLauncher:
         mid = round(w * self.split)
         self.draw_english(0, mid, h)
         self.draw_song(mid, w, h)
-        c.create_line(mid, 0, mid, h, fill=_hex_mix(IVORY, INK, 0.5))
+        c.create_line(mid, 0, mid, h, fill=hex_mix(IVORY, INK, 0.5))
 
     def draw_panel_text(self, x0, x1, h, index, word, fg, accent, glow):
         c, s = self.canvas, self.scale
@@ -119,18 +107,18 @@ class ModeLauncher:
         c.create_line(x0 + pad + 26 * s, pad + 8 * s, x0 + pad + (26 + 28 + 40 * glow) * s,
                       pad + 8 * s, fill=accent, width=max(1, round(s)))
         c.create_text(cx, h * 0.36, text=word, fill=fg, font=self.title_font)
-        hint = _hex_mix(fg, accent, glow)
+        hint = hex_mix(fg, accent, glow)
         label = "ENTER  →" if glow > 0.5 else "SELECT"
-        c.create_text(cx, h - pad, text=" ".join(label), fill=_hex_mix(
-            _hex_mix(fg, IVORY if fg == INK else INK, 0.55), hint, glow), font=self.kicker_font)
+        c.create_text(cx, h - pad, text=" ".join(label), fill=hex_mix(
+            hex_mix(fg, IVORY if fg == INK else INK, 0.55), hint, glow), font=self.kicker_font)
 
     def draw_english(self, x0, x1, h):
         c, s, glow = self.canvas, self.scale, self.glow[ENGLISH]
         c.create_rectangle(x0, 0, x1, h, fill=IVORY, outline="")
         cx, cy = (x0 + x1) / 2, h * 0.62
         bars, gap = 29, 9 * s
-        rest = _hex_mix(IVORY, INK, 0.28)
-        color = _hex_mix(rest, ENGLISH_ACCENT, glow)
+        rest = hex_mix(IVORY, INK, 0.28)
+        color = hex_mix(rest, RED, glow)
         for i in range(bars):
             u = i / (bars - 1) * 2 - 1
             envelope = math.cos(u * math.pi / 2) ** 1.6
@@ -140,23 +128,23 @@ class ModeLauncher:
             x = cx + (i - bars // 2) * gap
             c.create_line(x, cy - half, x, cy + half, fill=color, width=max(2, round(3 * s)),
                           capstyle="round")
-        self.draw_panel_text(x0, x1, h, "01", "English", INK, ENGLISH_ACCENT, glow)
+        self.draw_panel_text(x0, x1, h, "01", "English", INK, RED, glow)
 
     def draw_song(self, x0, x1, h):
         c, s, glow = self.canvas, self.scale, self.glow[SONG]
         c.create_rectangle(x0, 0, x1, h, fill=INK, outline="")
         cx, cy = (x0 + x1) / 2, h * 0.62
-        rest = _hex_mix(INK, IVORY, 0.22)
+        rest = hex_mix(INK, IVORY, 0.22)
         for ring in range(7):
             r = (24 + ring * 11) * s
             pulse = 0.5 + 0.5 * math.sin(self.t * 3 - ring * 0.8)
-            color = _hex_mix(rest, SONG_ACCENT, glow * (0.35 + 0.65 * pulse))
+            color = hex_mix(rest, GOLD, glow * (0.35 + 0.65 * pulse))
             c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=color, width=max(1, round(s)))
         c.create_oval(cx - 7 * s, cy - 7 * s, cx + 7 * s, cy + 7 * s,
-                      fill=_hex_mix(rest, SONG_ACCENT, 0.4 + 0.6 * glow), outline="")
+                      fill=hex_mix(rest, GOLD, 0.4 + 0.6 * glow), outline="")
         angle = self.t * (0.4 + 2.2 * glow)
         r = 90 * s
         px, py = cx + r * math.cos(angle), cy + r * math.sin(angle)
         c.create_oval(px - 3 * s, py - 3 * s, px + 3 * s, py + 3 * s,
-                      fill=_hex_mix(rest, SONG_ACCENT, 0.3 + 0.7 * glow), outline="")
-        self.draw_panel_text(x0, x1, h, "02", "Song", IVORY, SONG_ACCENT, glow)
+                      fill=hex_mix(rest, GOLD, 0.3 + 0.7 * glow), outline="")
+        self.draw_panel_text(x0, x1, h, "02", "Song", IVORY, GOLD, glow)

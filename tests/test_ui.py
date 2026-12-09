@@ -12,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_recorder import FakeAudio
 
-from speaking_recorder.ui import app as ui_app
+from speaking_recorder.ui import controller as ui_app
 
 
 class ClippingStatusTests(unittest.TestCase):
@@ -153,7 +153,7 @@ class GuiTests(unittest.TestCase):
         self.assertTrue(library.filtered())
 
     def test_library_cards_leave_player_visible_and_filter_by_date(self):
-        from speaking_recorder.library import Recording
+        from speaking_recorder.core.takes import Recording
 
         library = self.app.view.library
         library.records = [Recording(Path(f'track-{i}.wav'), f'2026-11-{16-i:02}', 60, 1024)
@@ -455,7 +455,7 @@ class ModeTests(unittest.TestCase):
         gc.collect()
 
     def test_launcher_click_hands_over_chosen_mode_and_cleans_up(self):
-        from speaking_recorder.modes import ENGLISH, SONG
+        from speaking_recorder.config import ENGLISH, SONG
         from speaking_recorder.ui.launcher import ModeLauncher
 
         chosen = []
@@ -484,7 +484,7 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(chosen, [SONG, ENGLISH])
 
     def test_song_mode_records_into_its_own_folder(self):
-        from speaking_recorder.modes import ENGLISH, SONG
+        from speaking_recorder.config import ENGLISH, SONG
 
         english = ui_app.RecorderApp(self.root, FakeAudio(), ENGLISH)
         self.assertEqual(english.folder, self.folder / "Speaking_Recordings")
@@ -512,7 +512,7 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_song_mode_monitoring_toggles_alongside_recording(self):
-        from speaking_recorder.modes import ENGLISH, SONG
+        from speaking_recorder.config import ENGLISH, SONG
 
         class MonitorAudio(FakeAudio):
             def query_devices(self, device=None, kind=None):
@@ -577,7 +577,7 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_song_stage_disc_records_and_takes_play_on_tap(self):
-        from speaking_recorder.modes import SONG
+        from speaking_recorder.config import SONG
 
         song = ui_app.RecorderApp(self.root, FakeAudio(), SONG)
         self.root.deiconify()
@@ -603,12 +603,12 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(takes.records[0].path, song.last_file)
         self.assertEqual(takes.records[0].path.parents[1], self.folder / "Song_Recordings")
         row = takes.rows.winfo_children()[0]
-        with patch("speaking_recorder.ui.song_view.play_file") as play:
+        with patch("speaking_recorder.ui.song_takes.play_file") as play:
             row.event_generate("<ButtonRelease-1>")
             self.root.update()
             play.assert_called_once_with(song.last_file)
         self.assertEqual(takes.playing, song.last_file)
-        with patch("speaking_recorder.ui.song_view.stop_playback") as stop:
+        with patch("speaking_recorder.ui.song_takes.stop_playback") as stop:
             takes.rows.winfo_children()[0].event_generate("<ButtonRelease-1>")
             self.root.update()
             stop.assert_called_once()
@@ -616,14 +616,14 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_song_autotune_toggle_tunes_the_saved_take(self):
-        from speaking_recorder.modes import SONG
+        from speaking_recorder.config import SONG
 
         song = ui_app.RecorderApp(self.root, FakeAudio(), SONG)
         deadline = time.monotonic() + 5
         while song.state != "idle" and time.monotonic() < deadline:
             self.root.update()
         self.assertTrue(song.autotune_ready)
-        from test_monitoring import FakeNative
+        from test_monitor import FakeNative
 
         self.give_headphones(song, FakeNative(exclusive=False))
         self.assertEqual(song.view.listen_buttons[1].cget("text"), "OFF")
@@ -674,9 +674,9 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_muting_the_monitor_mid_take_keeps_the_native_capture_alive(self):
-        from test_monitoring import FakeNative
+        from test_monitor import FakeNative
 
-        from speaking_recorder.modes import SONG
+        from speaking_recorder.config import SONG
 
         song = ui_app.RecorderApp(self.root, FakeAudio(), SONG)
         deadline = time.monotonic() + 5
@@ -719,9 +719,9 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_song_pitch_panel_names_the_sung_note(self):
-        from test_monitoring import FakeNative
+        from test_monitor import FakeNative
 
-        from speaking_recorder.modes import SONG
+        from speaking_recorder.config import SONG
 
         song = ui_app.RecorderApp(self.root, FakeAudio(), SONG)
         deadline = time.monotonic() + 5
@@ -764,34 +764,36 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def song_app(self):
-        from speaking_recorder.modes import SONG
+        from speaking_recorder.config import SONG
 
         song = ui_app.RecorderApp(self.root, FakeAudio(), SONG)
         self.wait_for(lambda: song.state == "idle")
         return song
 
     def test_ver3_is_mode3(self):
-        from test_monitoring import FakeNative
-        from speaking_recorder import autotune
+        from test_monitor import FakeNative
+
+        from speaking_recorder import tune
 
         song = self.song_app()
         native = FakeNative()
         self.give_headphones(song, native)
         song.autotune_ready = True
-        song.toggle_listen(autotune.VER3)
+        song.toggle_listen(tune.VER3)
         self.assertEqual(song.monitor.version, 3)
         self.assertIn(("tune", 1, song.autotune_key, 3), native.calls)
         song.shutdown()
 
     def test_clipping_warning_while_listening(self):
-        from test_monitoring import FakeNative
-        from speaking_recorder import autotune
+        from test_monitor import FakeNative
+
+        from speaking_recorder import tune
 
         song = self.song_app()
         native = FakeNative()
         self.give_headphones(song, native)
         song.autotune_ready = True
-        song.toggle_listen(autotune.VER3)
+        song.toggle_listen(tune.VER3)
         with patch.object(song.monitor, "take_peak", return_value=0.95):
             self.wait_for(lambda: "입력이 너무 커요" in song.view.status.get())
         with patch.object(song.monitor, "take_peak", return_value=0.5):
@@ -800,7 +802,7 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_listen_start_failure_reverts_to_off(self):
-        from test_monitoring import FakeNative
+        from test_monitor import FakeNative
 
         song = self.song_app()
         self.give_headphones(song, FakeNative())
@@ -813,7 +815,7 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_ctrl_m_no_longer_toggles_listening(self):
-        from test_monitoring import FakeNative
+        from test_monitor import FakeNative
 
         song = self.song_app()
         self.give_headphones(song, FakeNative())
@@ -826,7 +828,7 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_listen_button_is_off_without_headphone_output(self):
-        from test_monitoring import FakeNative
+        from test_monitor import FakeNative
 
         song = self.song_app()
         self.give_headphones(song, FakeNative())
@@ -841,7 +843,7 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_failed_restart_after_device_change_shows_off(self):
-        from test_monitoring import FakeNative
+        from test_monitor import FakeNative
 
         song = self.song_app()
         self.give_headphones(song, FakeNative())
@@ -858,7 +860,7 @@ class ModeTests(unittest.TestCase):
         return {n: song.view.listen_buttons[n].cget("text") for n in (1, 2, 3)}
 
     def test_versions_are_mutually_exclusive(self):
-        from test_monitoring import FakeNative
+        from test_monitor import FakeNative
 
         song = self.song_app()
         self.assertTrue(song.autotune_ready)
@@ -889,7 +891,7 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_ctrl_y_and_u_pick_versions(self):
-        from test_monitoring import FakeNative
+        from test_monitor import FakeNative
 
         song = self.song_app()
         self.give_headphones(song, FakeNative())
@@ -918,13 +920,13 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_take_keeps_version_it_started_with(self):
-        from test_monitoring import FakeNative
+        from test_monitor import FakeNative
 
         song = self.song_app()
         self.give_headphones(song, FakeNative(exclusive=False))
         song.toggle_listen(3)
         song.toggle_listen(3)  # VER3 MAX
-        with patch("speaking_recorder.autotune.apply_to_take") as apply:
+        with patch("speaking_recorder.tune.apply_to_take") as apply:
             song.start()
             self.wait_for(lambda: song.state == "recording")
             song.toggle_listen(2)  # switching mid-take changes only what is heard
@@ -938,7 +940,7 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_stage_and_status_name_the_version(self):
-        from test_monitoring import FakeNative
+        from test_monitor import FakeNative
 
         song = self.song_app()
         self.give_headphones(song, FakeNative())
@@ -1024,7 +1026,7 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def listening_song(self):
-        from test_monitoring import FakeNative
+        from test_monitor import FakeNative
 
         song = self.song_app()
         native = FakeNative()
@@ -1099,11 +1101,11 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_untuned_take_is_saved_as_recorded(self):
-        from speaking_recorder import autotune
+        from speaking_recorder import tune
 
         song = self.song_app()
         self.assertTrue(song.autotune_ready)
-        with patch.object(autotune, "apply_to_take") as apply:
+        with patch.object(tune, "apply_to_take") as apply:
             song.start()
             self.wait_for(lambda: song.state == "recording")
             song.stop()

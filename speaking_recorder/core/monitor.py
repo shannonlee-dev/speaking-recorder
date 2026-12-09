@@ -10,64 +10,10 @@ from __future__ import annotations
 import threading
 from array import array
 
-LOW_LATENCY_HOST = "Windows WASAPI"
+from .devices import LOW_LATENCY_HOST, monitor_input
+
 # Voiced level a PortAudio-fallback mode3 tuner assumes at start: the chain's AutoLevel target.
 FALLBACK_LEVEL_HINT_DBFS = -18.0
-
-
-def _hardware(name: str) -> str:
-    """'스피커(USB Audio Device)' -> 'USB Audio Device' (the physical device part)."""
-    name = name.strip()
-    if "(" not in name:
-        return name
-    return name[name.index("(") + 1 :].rstrip(")").strip()
-
-
-def monitor_input(audio, device: int) -> int:
-    """The same microphone under the low-latency host when available."""
-    devices = audio.query_devices()
-    hosts = audio.query_hostapis()
-    name = devices[device]["name"].strip()
-    fast = next((i for i, h in enumerate(hosts) if h["name"] == LOW_LATENCY_HOST), None)
-    if fast is None or devices[device]["hostapi"] == fast:
-        return device
-    # MME truncates names to 31 characters, so compare by prefix.
-    twin = next(
-        (
-            i
-            for i, item in enumerate(devices)
-            if item["hostapi"] == fast
-            and item["max_input_channels"] > 0
-            and item["name"].strip().startswith(name)
-        ),
-        None,
-    )
-    return device if twin is None else twin
-
-
-def output_choices(audio, device: int) -> tuple[list[tuple[int, str]], int]:
-    """Outputs usable with the monitor input; prefer the mic's own hardware (headset)."""
-    devices = audio.query_devices()
-    hosts = audio.query_hostapis()
-    source = monitor_input(audio, device)
-    host = devices[source]["hostapi"]
-    outputs = [
-        (i, item["name"].strip())
-        for i, item in enumerate(devices)
-        if item["hostapi"] == host and item["max_output_channels"] > 0
-    ]
-    if not outputs:
-        return [], -1
-    hardware = _hardware(devices[source]["name"])
-    same = next((i for i, name in outputs if _hardware(name) == hardware), None)
-    default = hosts[host].get("default_output_device", -1)
-    indices = [i for i, _ in outputs]
-    preferred = same if same is not None else (default if default in indices else indices[0])
-    labels = [
-        (i, name + (" (마이크와 같은 장치)" if i == same else " (기본)" if i == default else ""))
-        for i, name in outputs
-    ]
-    return labels, preferred
 
 
 def mix(data: bytes, gain: float, channels: int) -> tuple[bytes, int]:
@@ -91,7 +37,7 @@ class Monitor:
 
     def __init__(self, audio, native=None):
         self.audio = audio
-        # Optional autotune.NativeMonitor: C++ WASAPI path (~27 ms instead of ~75 ms).
+        # Optional tune.NativeMonitor: C++ WASAPI path (~27 ms instead of ~75 ms).
         # PortAudio below stays as the fallback when it cannot start.
         self.native = native
         self.using_native = False
@@ -99,9 +45,8 @@ class Monitor:
         self.stream = None
         self._gain = 1.0
         self.rate = 0
-        self.route = None
-        self.autotune = 0  # 0 off, 1 on, 2 max (see autotune.py)
-        self.version = 1   # autotune.VER1/VER2/VER3 (VER3 = mode3 vocal chain)
+        self.autotune = 0  # tune.OFF / ON / MAX
+        self.version = 1   # tune.VER1 / VER2 / VER3 (VER3 = mode3 vocal chain)
         self.key = None    # (tonic, minor) from the beat, or None = automatic
         self.tuner = None  # replaced atomically; the callback reads it once per block
         self._peak = 0
@@ -174,7 +119,7 @@ class Monitor:
     def capture_audio(self, base):
         """Recorder input while the native monitor owns the mic, else None."""
         if self.using_native and self.native.exclusive_input:
-            from .autotune import NativeCaptureAudio
+            from ..tune import NativeCaptureAudio
 
             return NativeCaptureAudio(base, self.native)
         return None
@@ -199,7 +144,7 @@ class Monitor:
             else:
                 self.using_native = True
                 self._timeouts = self.native.info().wait_timeouts
-                self.rate, self.route = self.native.info().sample_rate, (source, output)
+                self.rate = self.native.info().sample_rate
                 self.native.set_gain(self._gain)
                 self.set_autotune(self.autotune, self.key, self.version)
                 return
@@ -220,7 +165,7 @@ class Monitor:
             44100,
         ]
 
-        def callback(indata, outdata, frames, timing, status):
+        def callback(indata, outdata, _frames, _time, _status):
             try:
                 data = bytes(indata)
                 # Clipping is judged on the raw input: mode3's limiter would hide it.
@@ -253,7 +198,7 @@ class Monitor:
             except Exception as exc:
                 failures.append(f"{rate}Hz: {exc}")
                 continue
-            self.stream, self.rate, self.route = stream, rate, (source, output)
+            self.stream, self.rate = stream, rate
             try:
                 self.set_autotune(self.autotune, self.key, self.version)
             except Exception:
@@ -271,15 +216,12 @@ class Monitor:
         if self.using_native:
             self.native.set_tune(level, key, version)
         elif self.stream is not None and level:
-            from .autotune import VER3, AutoTune
+            from .. import tune
 
-            if version == VER3:
-                # Each change builds a fresh tuner here, restarting mode3's AutoLevel; start
-                # it at its target level (0 dB gain, like a fresh native monitor).
-                self.tuner = AutoTune(self.rate, level, key, version=version,
-                                      level_hint=FALLBACK_LEVEL_HINT_DBFS)
-            else:
-                self.tuner = AutoTune(self.rate, level, key, version=version)
+            # Each change builds a fresh tuner here, restarting mode3's AutoLevel; start it at
+            # its target level (0 dB gain, like a fresh native monitor). Other versions ignore it.
+            hint = FALLBACK_LEVEL_HINT_DBFS if version == tune.VER3 else None
+            self.tuner = tune.AutoTune(self.rate, level, key, version=version, level_hint=hint)
         else:
             self.tuner = None
         self.autotune, self.key, self.version = level, key, version

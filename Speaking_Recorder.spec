@@ -3,16 +3,16 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('assets/speaking-recorder.ico', 'assets'), ('LICENSE', '.'),
          ('THIRD_PARTY_NOTICES.md', '.'), ('licenses', 'licenses')]
-# Hard-tune DSP (built from ~/__dev/trap-autotune, see speaking_recorder/native/README.md).
-binaries = [('speaking_recorder/native/ta_autotune.dll', 'native')]
+# Tune DSP and low-latency monitor (trap-autotune, see docs/architecture.md).
+binaries = [('speaking_recorder/tune/ta_autotune.dll', 'tune')]
 hiddenimports = ['_cffi_backend']
 tmp_ret = collect_all('_sounddevice_data')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
 a = Analysis(
-    ['main.py'],
-    pathex=[],
+    ['speaking_recorder/__main__.py'],
+    pathex=[SPECPATH],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

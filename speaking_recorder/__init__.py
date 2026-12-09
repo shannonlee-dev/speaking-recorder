@@ -1,5 +1,1 @@
-"""Local voice recording, with an optional Windows desktop interface."""
-
-from .recording import Recorder, RecordingResult
-
-__all__ = ["Recorder", "RecordingResult"]
+"""Speaking Recorder: a Windows desktop recorder for speaking practice and singing."""

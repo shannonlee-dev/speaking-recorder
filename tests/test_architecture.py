@@ -1,4 +1,4 @@
-"""Protect the headless recording boundary and legacy entry point imports."""
+"""Keep the recording core headless: no GUI, Windows APIs or audio driver imports."""
 
 import subprocess
 import sys
@@ -16,13 +16,12 @@ class BlockDesktopImports(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if fullname.split('.')[0] in {'tkinter', 'winsound', 'winreg', 'sounddevice'}:
             raise AssertionError('Core imported desktop dependency: ' + fullname)
-        if fullname in {'speaking_recorder.windows', 'speaking_recorder.ui', 'speaking_recorder.app'}:
+        if fullname in {'speaking_recorder.windows', 'speaking_recorder.ui'}:
             raise AssertionError('Core imported application layer: ' + fullname)
 
 sys.meta_path.insert(0, BlockDesktopImports())
-from speaking_recorder import Recorder, RecordingResult
-from speaking_recorder import devices, monitoring, settings, wav
-assert Recorder.__module__ == 'speaking_recorder.recording'
+from speaking_recorder import config, tune
+from speaking_recorder.core import devices, monitor, recorder, takes, wav
 """
         result = subprocess.run(
             [sys.executable, "-c", code],
@@ -32,13 +31,6 @@ assert Recorder.__module__ == 'speaking_recorder.recording'
             timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_legacy_recorder_import_is_same_public_class(self):
-        import main
-        from speaking_recorder import Recorder, RecordingResult
-
-        self.assertIs(main.Recorder, Recorder)
-        self.assertIs(main.RecordingResult, RecordingResult)
 
 
 if __name__ == "__main__":

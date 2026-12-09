@@ -1,18 +1,35 @@
-"""Read and atomically persist the selected recording directory, keeping other keys."""
+"""App identity, the two recording modes and their saved settings."""
 
 from __future__ import annotations
 
 import json
 import os
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
+
+APP_NAME = "Speaking Recorder"
+
+
+@dataclass(frozen=True)
+class Mode:
+    """English and Song share one recorder but keep separate folders and settings."""
+
+    label: str
+    folder_name: str
+    settings_name: str
+
+
+ENGLISH = Mode("English", "Speaking_Recordings", "settings.json")
+SONG = Mode("Song", "Song_Recordings", "song-settings.json")
 
 
 def load_settings(path: Path) -> tuple[Path | None, str | None]:
+    """The saved recording folder (None = default) and a warning when the file is bad."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and "save_folder" not in data:
-            return None, None  # only other settings saved (e.g. an old noise_gate key): default folder
+            return None, None  # only other keys saved: the default folder
         value = data["save_folder"]
         if not isinstance(value, str) or not value or not Path(value).is_absolute():
             raise ValueError("저장 위치가 올바른 절대 경로가 아닙니다.")

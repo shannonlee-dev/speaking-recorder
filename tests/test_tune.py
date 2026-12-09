@@ -10,8 +10,9 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from speaking_recorder import autotune
-from speaking_recorder.library import scan_recordings
+from speaking_recorder import tune
+from speaking_recorder.core.takes import scan_recordings, take_processing
+from speaking_recorder.tune import native, render
 
 RATE = 48000
 
@@ -69,10 +70,10 @@ def cents_track(path, start=1.0, seconds=1.8, window=0.05, hop=0.025):
     pitches = []
     for begin in range(0, len(x) - size - hi, step):
         frame = x[begin:begin + size + hi]
-        best = max(range(lo, hi), key=lambda lag: sum(frame[i] * frame[i + lag] for i in range(0, size, 2)))
-        # parabolic refinement
-        def corr(lag):
+        def corr(lag, frame=frame):
             return sum(frame[i] * frame[i + lag] for i in range(0, size, 2))
+        best = max(range(lo, hi), key=corr)
+        # parabolic refinement
         a, b, c = corr(best - 1), corr(best), corr(best + 1)
         denom = a - 2 * b + c
         lag = best + (0.5 * (a - c) / denom if denom else 0)
@@ -106,16 +107,16 @@ class NoteNameTests(unittest.TestCase):
         def hz(midi, cents=0):
             return 440 * 2 ** ((midi - 69 + cents / 100) / 12)
 
-        g3 = autotune.describe_pitch(hz(55))
+        g3 = tune.describe_pitch(hz(55))
         self.assertEqual((g3["label"], g3["letter"], g3["advice"]), ("1옥타브 솔", "G3", "정확해요"))
-        self.assertEqual(autotune.describe_pitch(hz(60))["label"], "2옥타브 도")   # middle C
-        self.assertEqual(autotune.describe_pitch(hz(69))["label"], "2옥타브 라")   # A4
-        self.assertEqual(autotune.describe_pitch(hz(72))["label"], "3옥타브 도")   # C5
-        self.assertEqual(autotune.describe_pitch(hz(58))["label"], "1옥타브 라#")
-        sharp = autotune.describe_pitch(hz(55, 18))
+        self.assertEqual(tune.describe_pitch(hz(60))["label"], "2옥타브 도")   # middle C
+        self.assertEqual(tune.describe_pitch(hz(69))["label"], "2옥타브 라")   # A4
+        self.assertEqual(tune.describe_pitch(hz(72))["label"], "3옥타브 도")   # C5
+        self.assertEqual(tune.describe_pitch(hz(58))["label"], "1옥타브 라#")
+        sharp = tune.describe_pitch(hz(55, 18))
         self.assertEqual((sharp["cents"], sharp["advice"]), (18, "조금 높아요"))
-        self.assertEqual(autotune.describe_pitch(hz(55, -40))["advice"], "낮아요")
-        self.assertIsNone(autotune.describe_pitch(0))
+        self.assertEqual(tune.describe_pitch(hz(55, -40))["advice"], "낮아요")
+        self.assertIsNone(tune.describe_pitch(0))
 
 
 class TakeRecordTests(unittest.TestCase):
@@ -123,17 +124,15 @@ class TakeRecordTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             take = Path(temp) / "take.wav"
             write_tone(take, 220.0, seconds=0.1)
-            self.assertIsNone(autotune.take_processing(take))
-            self.assertFalse(autotune.is_tuned(take))
+            self.assertIsNone(take_processing(take))
             (take.parent / ".raw").mkdir()
             write_tone(take.parent / ".raw" / "take.wav", 220.0, seconds=0.1)
-            self.assertEqual(autotune.take_processing(take), "tune")
-            self.assertTrue(autotune.is_tuned(take))
+            self.assertEqual(take_processing(take), "tune")
             # A take gated by the removed noise gate keeps its badge.
             (take.parent / ".raw" / "take.json").write_text('{"tune": false, "gate": true}', encoding="utf-8")
-            self.assertEqual(autotune.take_processing(take), "gate")
+            self.assertEqual(take_processing(take), "gate")
             (take.parent / ".raw" / "take.json").write_text("not json", encoding="utf-8")
-            self.assertEqual(autotune.take_processing(take), "tune")
+            self.assertEqual(take_processing(take), "tune")
 
 
 class _OldLib:
@@ -172,21 +171,21 @@ class OldDllTests(unittest.TestCase):
         from unittest.mock import patch
 
         for version in (5, 6, 7):
-            with self.subTest(version=version), patch.object(autotune, "_lib", None), \
-                    patch.object(autotune.sys, "platform", "win32"), \
-                    patch.object(autotune.ctypes, "CDLL", return_value=_OldLib(version)):
-                self.assertFalse(autotune.available())
-                self.assertIsNone(autotune._lib)
+            with self.subTest(version=version), patch.object(native, "_lib", None), \
+                    patch.object(native.sys, "platform", "win32"), \
+                    patch.object(native.ctypes, "CDLL", return_value=_OldLib(version)):
+                self.assertFalse(tune.available())
+                self.assertIsNone(native._lib)
                 with self.assertRaises(OSError):
-                    autotune._load()
+                    native._load()
 
 
 class PresetTests(unittest.TestCase):
     def test_ver3_is_mode3_without_classic_presets(self):
         """VER3 is the mode3 chain (engine 2); its presets live in the DLL, not in PRESETS."""
-        self.assertEqual({version for version, _ in autotune.PRESETS}, {autotune.VER2})
-        self.assertIsNone(autotune._classic(autotune.VER3, autotune.ON))
-        self.assertIsNone(autotune._classic(autotune.VER3, autotune.MAX))
+        self.assertEqual({version for version, _ in native.PRESETS}, {tune.VER2})
+        self.assertIsNone(native._classic(tune.VER3, tune.ON))
+        self.assertIsNone(native._classic(tune.VER3, tune.MAX))
 
 
 def write_samples(path, samples):
@@ -227,7 +226,7 @@ class VoicedLevelTests(unittest.TestCase):
             path = Path(temp) / "take.wav"
             write_samples(path, samples)
             with wave.open(str(path), "rb") as r:
-                level = autotune.voiced_rms_dbfs(r)
+                level = render.voiced_rms_dbfs(r)
                 self.assertEqual(r.tell(), 0)  # rewound for the render
             return level
 
@@ -254,7 +253,7 @@ class VoicedLevelTests(unittest.TestCase):
         # rumble is ~ -42 dBFS and barely counts.
         voice = sine_samples(3.0, -26.0)
         rumble = sine_samples(3.0, -14.0, hz=20.0)
-        self.assertAlmostEqual(self.level([a + b for a, b in zip(voice, rumble)]), -26.0, delta=1.0)
+        self.assertAlmostEqual(self.level([a + b for a, b in zip(voice, rumble, strict=True)]), -26.0, delta=1.0)
 
     def test_silent_take_has_no_voiced_level(self):
         self.assertIsNone(self.level([50, -50] * (RATE // 2)))  # about -56 dBFS
@@ -282,13 +281,13 @@ class TuneFileHintTests(unittest.TestCase):
             source = Path(temp) / "take.wav"
             write_samples(source, beat_bleed(4.0, -55.0) + sine_samples(2.0, -20.0))
             with wave.open(str(source), "rb") as r:
-                expected = autotune.voiced_rms_dbfs(r)
-            for version in (autotune.VER1, autotune.VER2, autotune.VER3):
+                expected = render.voiced_rms_dbfs(r)
+            for version in (tune.VER1, tune.VER2, tune.VER3):
                 lib = FakeLib()
-                with self.subTest(version=version), patch.object(autotune, "_load", return_value=lib):
-                    autotune.tune_file(source, Path(temp) / "out.wav", autotune.ON, version=version)
+                with self.subTest(version=version), patch.object(native, "_load", return_value=lib):
+                    tune.tune_file(source, Path(temp) / "out.wav", tune.ON, version=version)
                     hints = [c[1] for c in lib.calls if c[0] == "ta_set_level_hint"]
-                    if version == autotune.VER3:
+                    if version == tune.VER3:
                         self.assertEqual(len(hints), 1)
                         self.assertAlmostEqual(hints[0], expected, places=6)
                         self.assertAlmostEqual(hints[0], -20.0, delta=2.0)
@@ -299,22 +298,22 @@ class TuneFileHintTests(unittest.TestCase):
 @unittest.skipUnless(sys.platform == "win32", "native Windows DLL")
 class AutoTuneTests(unittest.TestCase):
     def test_dll_loads_with_fixed_latency(self):
-        self.assertTrue(autotune.available())
-        tuner = autotune.AutoTune(RATE)
+        self.assertTrue(tune.available())
+        tuner = tune.AutoTune(RATE)
         self.assertEqual(tuner.latency, 144)  # live: 3.0 ms on attacks and consonants
-        self.assertEqual(autotune.AutoTune(RATE, live=False).latency, 1024)  # files: cleaner
+        self.assertEqual(tune.AutoTune(RATE, live=False).latency, 1024)  # files: cleaner
         self.assertEqual(len(tuner.process(bytes(960))), 960)
         tuner.close()
 
     def test_dll_is_version_8(self):
-        self.assertEqual(autotune._load().ta_version(), 8)
-        self.assertEqual(autotune.AutoTune(RATE, version=autotune.VER3).latency, 59)
+        self.assertEqual(native._load().ta_version(), 8)
+        self.assertEqual(tune.AutoTune(RATE, version=tune.VER3).latency, 59)
 
     def test_renders_match_v7(self):
         """Every version renders byte-identical to the version-7 DLL (the v8 gate stays off)."""
+        import _ctypes
         import ctypes
         import shutil
-        import _ctypes
         from unittest.mock import patch
 
         baseline = Path(__file__).resolve().parents[1] / ".superpowers" / "testdata" / "baseline-v7" / "ta_autotune.dll"
@@ -330,15 +329,15 @@ class AutoTuneTests(unittest.TestCase):
             try:
                 old.ta_version.restype = ctypes.c_int
                 self.assertEqual(old.ta_version(), 7)
-                autotune._bind(old)
+                native._bind(old)
                 old.ta_set_level.argtypes = [ctypes.c_void_p, ctypes.c_int32]
                 old.ta_set_level_hint.argtypes = [ctypes.c_void_p, ctypes.c_float]
-                for version in (autotune.VER1, autotune.VER2, autotune.VER3):
+                for version in (tune.VER1, tune.VER2, tune.VER3):
                     with self.subTest(version=version):
                         new_out, old_out = folder / "new.wav", folder / "old.wav"
-                        autotune.tune_file(source, new_out, autotune.ON, version=version)
-                        with patch.object(autotune, "_lib", old):
-                            autotune.tune_file(source, old_out, autotune.ON, version=version)
+                        tune.tune_file(source, new_out, tune.ON, version=version)
+                        with patch.object(native, "_lib", old):
+                            tune.tune_file(source, old_out, tune.ON, version=version)
                         self.assertEqual(new_out.read_bytes(), old_out.read_bytes())
             finally:
                 _ctypes.FreeLibrary(old._handle)
@@ -347,15 +346,15 @@ class AutoTuneTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             take = Path(temp) / "take.wav"
             write_tone(take, 226.0)
-            autotune.apply_to_take(take, autotune.ON)
-            self.assertEqual(autotune.take_processing(take), "tune")
+            tune.apply_to_take(take, tune.ON)
+            self.assertEqual(take_processing(take), "tune")
             self.assertEqual((take.parent / ".raw" / "take.json").read_text(encoding="utf-8"), '{"tune": true}')
             self.assertLess(abs(1200 * math.log2(measure_hz(take) / 220.0)), 10)
 
     def test_ver3_selects_mode3_with_level_then_hint(self):
         from unittest.mock import patch
 
-        lib = autotune._load()
+        lib = native._load()
         calls = []
 
         def spy(name):
@@ -363,7 +362,7 @@ class AutoTuneTests(unittest.TestCase):
             return patch.object(lib, name, side_effect=lambda *a: (calls.append((name,) + a[1:]), real(*a))[1])
 
         with spy("ta_set_engine"), spy("ta_set_level"), spy("ta_set_level_hint"), spy("ta_set_classic"):
-            autotune.AutoTune(RATE, autotune.MAX, version=autotune.VER3, live=False, level_hint=-24.0).close()
+            tune.AutoTune(RATE, tune.MAX, version=tune.VER3, live=False, level_hint=-24.0).close()
         # The hint goes last: selecting the engine resets the chain, which clears it.
         self.assertEqual(calls, [("ta_set_engine", 2), ("ta_set_level", 2), ("ta_set_level_hint", -24.0)])
 
@@ -372,8 +371,8 @@ class AutoTuneTests(unittest.TestCase):
             folder = Path(temp)
             source = folder / "sing.wav"
             total = write_voice(source, seconds=1.0)
-            autotune.tune_file(source, folder / "on.wav", autotune.ON, version=autotune.VER3)
-            autotune.tune_file(source, folder / "max.wav", autotune.MAX, version=autotune.VER3)
+            tune.tune_file(source, folder / "on.wav", tune.ON, version=tune.VER3)
+            tune.tune_file(source, folder / "max.wav", tune.MAX, version=tune.VER3)
             ceiling = 32768 * 10 ** (-1 / 20)
             for name in ("on.wav", "max.wav"):
                 with wave.open(str(folder / name), "rb") as r:
@@ -415,13 +414,13 @@ class AutoTuneTests(unittest.TestCase):
             try:
                 old.ta_version.restype = ctypes.c_int
                 self.assertEqual(old.ta_version(), 6)
-                autotune._bind(old)
-                for level in (autotune.ON, autotune.MAX):
-                    with self.subTest(version=autotune.VER1, level=level):
+                native._bind(old)
+                for level in (tune.ON, tune.MAX):
+                    with self.subTest(version=tune.VER1, level=level):
                         new_out, old_out = folder / "new.wav", folder / "old.wav"
-                        autotune.tune_file(source, new_out, level, version=autotune.VER1)
-                        with patch.object(autotune, "_lib", old):
-                            autotune.tune_file(source, old_out, level, version=autotune.VER1)
+                        tune.tune_file(source, new_out, level, version=tune.VER1)
+                        with patch.object(native, "_lib", old):
+                            tune.tune_file(source, old_out, level, version=tune.VER1)
                         self.assertEqual(new_out.read_bytes(), old_out.read_bytes())
             finally:
                 _ctypes.FreeLibrary(old._handle)  # so the temporary copy can be deleted
@@ -429,13 +428,13 @@ class AutoTuneTests(unittest.TestCase):
             sharp, wide = folder / "sharp.wav", folder / "wide.wav"
             write_tone(sharp, 220 * 2 ** (20 / 1200))
             write_vibrato(wide, 20, 60)
-            for level in (autotune.ON, autotune.MAX):
-                with self.subTest(version=autotune.VER2, level=level):
+            for level in (tune.ON, tune.MAX):
+                with self.subTest(version=tune.VER2, level=level):
                     out = folder / "v2.wav"
-                    autotune.tune_file(sharp, out, level, version=autotune.VER2)
+                    tune.tune_file(sharp, out, level, version=tune.VER2)
                     self.assertNotEqual(out.read_bytes(), sharp.read_bytes())
                     self.assertLess(abs(1200 * math.log2(measure_hz(out) / 220)), 3)  # on A3, not +20c
-                    autotune.tune_file(wide, out, level, version=autotune.VER2)
+                    tune.tune_file(wide, out, level, version=tune.VER2)
                     track = cents_track(out)
                     self.assertLess(abs(sum(track) / len(track)), 10)  # vibrato centred on A3
 
@@ -445,12 +444,12 @@ class AutoTuneTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = Path(temp)
             write_tone(folder / "a.wav", 226.0)
-            autotune.tune_file(folder / "a.wav", folder / "default.wav")
-            lib = autotune._load()
+            tune.tune_file(folder / "a.wav", folder / "default.wav")
+            lib = native._load()
             calls = []
             real = lib.ta_set_engine
             with patch.object(lib, "ta_set_engine", side_effect=lambda *a: (calls.append(a[1]), real(*a))[1]):
-                autotune.tune_file(folder / "a.wav", folder / "ver1.wav", version=autotune.VER1)
+                tune.tune_file(folder / "a.wav", folder / "ver1.wav", version=tune.VER1)
             self.assertEqual(calls, [0])  # VER1 selects the original engine
             self.assertEqual((folder / "default.wav").read_bytes(), (folder / "ver1.wav").read_bytes())
 
@@ -470,8 +469,8 @@ class AutoTuneTests(unittest.TestCase):
                 w.setsampwidth(2)
                 w.setframerate(RATE)
                 w.writeframes(struct.pack(f"<{len(samples)}h", *samples))
-            autotune.tune_file(source, folder / "v3.wav", autotune.MAX, version=autotune.VER3)
-            autotune.tune_file(source, folder / "v2.wav", autotune.ON, version=autotune.VER2)
+            tune.tune_file(source, folder / "v3.wav", tune.MAX, version=tune.VER3)
+            tune.tune_file(source, folder / "v2.wav", tune.ON, version=tune.VER2)
             self.assertLess(cents_spread(folder / "v3.wav"), 5)
             self.assertGreater(cents_spread(folder / "v2.wav"), 15)
 
@@ -482,30 +481,29 @@ class AutoTuneTests(unittest.TestCase):
             take.parent.mkdir()
             frames = write_tone(take, 226.0)  # +46 cents above A3
             self.assertAlmostEqual(measure_hz(take), 226.0, delta=0.5)
-            raw = autotune.apply_to_take(take)
+            raw = tune.apply_to_take(take)
             self.assertEqual(raw, take.parent / ".raw" / "take.wav")
             self.assertAlmostEqual(measure_hz(raw), 226.0, delta=0.5)  # original untouched
             tuned = measure_hz(take)
             self.assertLess(abs(1200 * math.log2(tuned / 220.0)), 10, tuned)
             with wave.open(str(take), "rb") as r:
                 self.assertEqual(r.getnframes(), frames)  # same length: latency removed
-            self.assertTrue(autotune.is_tuned(take))
+            self.assertEqual(take_processing(take), "tune")
             # MAX on a separate copy also lands exactly on a note.
             maxed = take.parent / "max.wav"
             write_tone(maxed, 226.0)
-            autotune.apply_to_take(maxed, autotune.MAX)
+            tune.apply_to_take(maxed, tune.MAX)
             self.assertLess(abs(1200 * math.log2(measure_hz(maxed) / 220.0)), 10)
             # Beat key A major: C sung 20 cents sharp goes to C# (A minor would keep C).
             keyed = take.parent / "keyed.wav"
             write_tone(keyed, 440 * 2 ** ((60.2 - 69) / 12))
-            autotune.apply_to_take(keyed, autotune.ON, (9, False))
+            tune.apply_to_take(keyed, tune.ON, (9, False))
             self.assertLess(abs(1200 * math.log2(measure_hz(keyed) / (440 * 2 ** ((61 - 69) / 12)))), 10)
-            self.assertEqual(autotune.key_name((9, True)), "A Minor")
-            self.assertEqual(autotune.notes_name(0), "C Major / A Minor")
-            self.assertEqual(autotune.scale_notes((9, True)), "A B C D E F G  ·  C Major와 같은 음")
-            self.assertEqual(autotune.scale_notes((7, False)), "G A B C D E F#  ·  E Minor와 같은 음")
-            self.assertEqual(autotune.scale_notes((3, False)).split("  ")[0], "Eb F G Ab Bb C D")
-            self.assertEqual(autotune.scale_notes((4, True)).split("  ")[0], "E F# G A B C D")
+            self.assertEqual(tune.notes_name(0), "C Major / A Minor")
+            self.assertEqual(tune.scale_notes((9, True)), "A B C D E F G  ·  C Major와 같은 음")
+            self.assertEqual(tune.scale_notes((7, False)), "G A B C D E F#  ·  E Minor와 같은 음")
+            self.assertEqual(tune.scale_notes((3, False)).split("  ")[0], "Eb F G Ab Bb C D")
+            self.assertEqual(tune.scale_notes((4, True)).split("  ")[0], "E F# G A B C D")
             self.assertEqual(sorted(r.path.name for r in scan_recordings(folder)),
                              ["keyed.wav", "max.wav", "take.wav"])  # .raw originals hidden
 
@@ -519,7 +517,7 @@ class AutoTuneTests(unittest.TestCase):
                 w.writeframes(bytes(400))
             before = take.read_bytes()
             with self.assertRaises(ValueError):
-                autotune.apply_to_take(take)
+                tune.apply_to_take(take)
             self.assertEqual(take.read_bytes(), before)
             self.assertFalse((Path(temp) / ".raw").exists())
             self.assertEqual(sorted(p.name for p in Path(temp).iterdir()), ["stereo.wav"])

@@ -1,6 +1,5 @@
 """Real WAV/filesystem tests; only the microphone hardware is simulated."""
 
-import importlib.util
 import math
 import struct
 import sys
@@ -14,15 +13,10 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-from speaking_recorder import Recorder
-from speaking_recorder.devices import microphone_choices
-from speaking_recorder.settings import load_settings, save_settings
-from speaking_recorder.wav import WaveSink, reserve_recording
-
-
-class ImplementationExists(unittest.TestCase):
-    def test_executable_module_exists(self):
-        self.assertIsNotNone(importlib.util.find_spec("main"), "main.py is missing")
+from speaking_recorder.config import load_settings, save_settings
+from speaking_recorder.core.devices import microphone_choices
+from speaking_recorder.core.recorder import Recorder
+from speaking_recorder.core.wav import WaveSink, reserve_recording
 
 
 class FakeAudio:

@@ -12,6 +12,7 @@ Speaking Recorder의 자체 코드는 루트 `LICENSE`의 MIT 조건으로 제�
 | Python 3.12 런타임 및 포함된 제3자 구성 요소 | `licenses/Python.txt` |
 | Tcl/Tk 8.6 | `licenses/Tcl-Tk.txt` |
 | PyInstaller 6.16.0 부트로더 | `licenses/PyInstaller.txt` (배포 예외 포함) |
+| `ta_autotune.dll` (trap-autotune, 같은 저작자) | 루트 `LICENSE`와 같은 MIT. 정적 링크된 Microsoft C/C++ 런타임은 Visual Studio 라이선스의 재배포 조건을 따름 |
 
 Python 고지에는 런타임에 포함된 libffi 등 제3자 구성 요소의 고지도 들어 있습니다.
 PyInstaller의 배포 예외는 앱 자체의 MIT 라이선스 선택을 허용합니다.

@@ -1,5 +1,5 @@
 param(
-    [string]$ExecutablePath = (Join-Path $PSScriptRoot 'dist\Speaking_Recorder.exe')
+    [string]$ExecutablePath = (Join-Path $PSScriptRoot '..\dist\Speaking_Recorder.exe')
 )
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath $ExecutablePath -PathType Leaf)) {
@@ -18,7 +18,7 @@ $shortcutPath = Join-Path $desktop 'Speaking Recorder.lnk'
 $shortcut = $shell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $destination
 $shortcut.WorkingDirectory = $installDirectory
-$iconSource = Join-Path $PSScriptRoot 'assets\speaking-recorder.ico'
+$iconSource = Join-Path $PSScriptRoot '..\assets\speaking-recorder.ico'
 if (Test-Path -LiteralPath $iconSource) {
     # A content-specific path prevents Explorer from reusing an older cached icon.
     $iconHash = (Get-FileHash -LiteralPath $iconSource -Algorithm SHA256).Hash.Substring(0, 12)

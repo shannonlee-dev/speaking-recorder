@@ -7,7 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from speaking_recorder.monitoring import Monitor, mix, monitor_input, output_choices
+from speaking_recorder.core.devices import monitor_input, output_choices
+from speaking_recorder.core.monitor import Monitor, mix
 
 
 def device(name, host, inputs=0, outputs=0, rate=44100):
@@ -108,7 +109,7 @@ class MonitoringTests(unittest.TestCase):
         audio = DuplexAudio()
         monitor = Monitor(audio)
         monitor.autotune = 1
-        with patch("speaking_recorder.autotune.AutoTune", side_effect=OSError("rate rejected")):
+        with patch("speaking_recorder.tune.AutoTune", side_effect=OSError("rate rejected")):
             with self.assertRaises(OSError):
                 monitor.start(0, 3)
         _, stream = audio.opened[-1]
@@ -120,7 +121,7 @@ class MonitoringTests(unittest.TestCase):
 
         monitor = Monitor(DuplexAudio())
         monitor.start(0, 3)
-        with patch("speaking_recorder.autotune.AutoTune", side_effect=OSError("rate rejected")):
+        with patch("speaking_recorder.tune.AutoTune", side_effect=OSError("rate rejected")):
             with self.assertRaises(OSError):
                 monitor.set_autotune(2, (9, True))
         self.assertEqual(monitor.autotune, 0)
@@ -139,7 +140,7 @@ class MonitoringTests(unittest.TestCase):
         monitor = Monitor(audio)
         monitor.start(0, 3)
         _, stream = audio.opened[-1]
-        with patch("speaking_recorder.autotune.AutoTune", return_value=quieter):
+        with patch("speaking_recorder.tune.AutoTune", return_value=quieter):
             monitor.set_autotune(1, version=3)
         monitor.gain = 0.5
         out = stream.feed(struct.pack("<2h", 32000, -100))
@@ -176,7 +177,7 @@ class MonitoringTests(unittest.TestCase):
     def test_portaudio_self_listening_is_dry(self):
         from unittest.mock import patch
 
-        from speaking_recorder import autotune
+        from speaking_recorder import tune
 
         made = []
 
@@ -189,19 +190,19 @@ class MonitoringTests(unittest.TestCase):
 
         audio = DuplexAudio()
         monitor = Monitor(audio)
-        with patch.object(autotune, "AutoTune", FakeTune):
+        with patch.object(tune, "AutoTune", FakeTune):
             monitor.start(0, 3)
             self.assertIsNone(monitor.tuner)  # level 0 (SELF): no processing at all
-            monitor.set_autotune(autotune.ON, None, autotune.VER2)
-            self.assertEqual(made[-1], dict(level=autotune.ON, version=autotune.VER2))
-            monitor.set_autotune(autotune.OFF)
+            monitor.set_autotune(tune.ON, None, tune.VER2)
+            self.assertEqual(made[-1], dict(level=tune.ON, version=tune.VER2))
+            monitor.set_autotune(tune.OFF)
             self.assertIsNone(monitor.tuner)
         self.assertEqual(len(made), 1)
         monitor.stop()
 
 
 class FakeNative:
-    """Stands in for autotune.NativeMonitor (the C++ WASAPI engine)."""
+    """Stands in for tune.NativeMonitor (the C++ WASAPI engine)."""
 
     def __init__(self, fail=False, exclusive=True):
         self.fail, self.exclusive_input = fail, exclusive
@@ -249,7 +250,7 @@ class FakeNative:
 
 
 class _RecordingLib:
-    """Stands in for the loaded DLL under autotune.NativeMonitor; records every C call."""
+    """Stands in for the loaded DLL under tune.NativeMonitor; records every C call."""
 
     def __init__(self):
         self.calls = []
@@ -338,7 +339,7 @@ class NativeMonitorPathTests(unittest.TestCase):
 
         monitor = Monitor(DuplexAudio(), FakeNative(fail=True))
         monitor.start(0, 3)
-        with patch("speaking_recorder.autotune.AutoTune") as tuner:
+        with patch("speaking_recorder.tune.AutoTune") as tuner:
             monitor.set_autotune(2, (9, True), 3)
             # A fresh mode3 tuner here restarts its AutoLevel: start it at the target level.
             tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0)
@@ -348,18 +349,19 @@ class NativeMonitorPathTests(unittest.TestCase):
             tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0)
             tuner.reset_mock()
             monitor.set_autotune(1, None, 2)
-            tuner.assert_called_once_with(monitor.rate, 1, None, version=2)
+            tuner.assert_called_once_with(monitor.rate, 1, None, version=2, level_hint=None)
         monitor.stop()
 
     def test_ver3_selects_mode3_engine_without_classic_preset(self):
         """VER3 = mode3 (engine 2, presets inside the DLL); VER2 still sends its Classic preset."""
         from unittest.mock import patch
 
-        from speaking_recorder import autotune
+        from speaking_recorder import tune
+        from speaking_recorder.tune import native as binding
 
         lib = _RecordingLib()
-        with patch.object(autotune, "_load", return_value=lib):
-            native = autotune.NativeMonitor()
+        with patch.object(binding, "_load", return_value=lib):
+            native = tune.NativeMonitor()
         monitor = Monitor(DuplexAudio(), native)
         monitor.start(0, 3)
         self.assertTrue(monitor.using_native)
