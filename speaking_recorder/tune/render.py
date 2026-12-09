@@ -91,7 +91,7 @@ def _ring_out(tuner: AutoTune, rate: int) -> bytes:
 
 
 def tune_file(source: Path, destination: Path, level: int = ON, key=None,
-              chunk: int = 1 << 16, version: int = VER1) -> None:
+              chunk: int = 1 << 16, version: int = VER1, out_of_key: bool = False) -> None:
     """Tune a mono 16-bit WAV; output is time-aligned with the input (latency removed).
 
     VER3 (mode3) starts its AutoLevel from the whole take's voiced level and keeps the
@@ -105,7 +105,8 @@ def tune_file(source: Path, destination: Path, level: int = ON, key=None,
         rate = reader.getframerate()
         total = reader.getnframes()
         hint = voiced_rms_dbfs(reader) if ring_out else None
-        tuner = AutoTune(rate, level, key, live=False, version=version, level_hint=hint)
+        tuner = AutoTune(rate, level, key, live=False, version=version, level_hint=hint,
+                         out_of_key=out_of_key)
         try:
             with wave.open(str(destination), "wb") as writer:
                 writer.setnchannels(1)
@@ -134,13 +135,14 @@ def tune_file(source: Path, destination: Path, level: int = ON, key=None,
             raise OSError("하드튠 결과 길이가 원본과 다릅니다.")
 
 
-def apply_to_take(path: Path, level: int = ON, key=None, version: int = VER1) -> Path:
+def apply_to_take(path: Path, level: int = ON, key=None, version: int = VER1,
+                  out_of_key: bool = False) -> Path:
     """Replace a take with its tuned version; return where the raw original
     was kept. What was applied is recorded next to it (take_processing reads it)."""
     temp = path.with_name(path.name + ".tuning")
     raw = raw_original(path)
     try:
-        tune_file(path, temp, level, key, version=version)
+        tune_file(path, temp, level, key, version=version, out_of_key=out_of_key)
         raw.parent.mkdir(exist_ok=True)
         os.replace(path, raw)
     except BaseException:

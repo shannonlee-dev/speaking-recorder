@@ -390,6 +390,29 @@ class BackingTrackTests(unittest.TestCase):
         self.assertIsNotNone(result.backing)
         self.assertIn("멈췄", result.backing_error)
 
+    def test_monitor_tap_uses_the_device_stamp_and_notes_lost_frames(self):
+        """Recording through the DLL monitor: the device's stamp of the first frame places
+        the voice; silence the DLL put in for lost frames is noted in the mix record."""
+        from test_monitor import FakeNative
+        from speaking_recorder.core.takes import read_mix_record
+        from speaking_recorder.tune import NativeCaptureAudio
+
+        native = FakeNative()
+        native.running = True
+        native.captured = [struct.pack("<480h", *([700] * 480))] * 3
+        backing = FakeBacking()
+        audio = NativeCaptureAudio(FakeAudio(), native)
+        recorder = Recorder(audio)
+        recorder.start(self.root, 0, backing)
+        self.wait_event(recorder, "started")
+        native.tap_start = backing.start_time + 0.1234  # set by the DLL's first packet
+        native.filled = 96  # 2 ms of silence put in for frames the device lost
+        time.sleep(0.15)
+        result = self.finish(recorder)
+        record = read_mix_record(result.path)
+        self.assertAlmostEqual(record["voice_start_ms"], 123.4, delta=0.01)
+        self.assertEqual(record["voice_gaps_ms"], 2.0)
+
     def test_lost_mr_frames_are_reported(self):
         backing = FakeBacking()
         backing.dropped = lambda: 4800

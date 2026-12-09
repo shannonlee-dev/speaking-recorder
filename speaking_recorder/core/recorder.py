@@ -97,8 +97,9 @@ class _Backing:
         except Exception as exc:
             self.error = self.error or f"MR 녹음 종료 오류: {exc}"
 
-    def finish(self, take: Path | None, first_sample: float | None) -> Path | None:
-        """Write what is left and keep the MR only beside a saved take, when it has sound."""
+    def finish(self, take: Path | None, first_sample: float | None, gaps: float = 0.0) -> Path | None:
+        """Write what is left and keep the MR only beside a saved take, when it has sound.
+        gaps: seconds of silence the mic side put in for frames its device lost."""
         try:
             while self.running and (data := self.source.read()):
                 self._write(data)
@@ -114,7 +115,10 @@ class _Backing:
         if take is not None and first_sample is not None and self.peak > SILENT_PEAK and self.sink.frames:
             try:
                 start_ms = (first_sample - self.source.start_time) * 1000
-                write_mix_record(take, {"voice_start_ms": round(start_ms, 2)})
+                record = {"voice_start_ms": round(start_ms, 2)}
+                if gaps:
+                    record["voice_gaps_ms"] = round(gaps * 1000, 1)
+                write_mix_record(take, record)
                 return self.path
             except OSError as exc:
                 self.error = f"MR 기록 저장 실패: {exc}"
@@ -289,6 +293,12 @@ class Recorder:
                         errors.append(f"마이크 종료 오류: {exc}")
             if backing is not None:
                 backing.stop()  # the MR ends with the voice
+                # A device-stamped start (the DLL monitor's tap) beats the callback's estimate.
+                stamped = getattr(stream, "first_frame_time", None)
+                if isinstance(stamped, float) and stamped and first_sample is not None:
+                    first_sample = stamped
+                gaps = getattr(stream, "filled_frames", 0)
+                gaps = gaps if isinstance(gaps, int) else 0
             if callback_fault.is_set() and fault_message not in errors:
                 errors.append(fault_message)
             if sink is not None:
@@ -337,7 +347,7 @@ class Recorder:
                         errors.append(f"WAV 검증 실패: {exc}")
             backing_path = None
             if backing is not None:
-                backing_path = backing.finish(path, first_sample)
+                backing_path = backing.finish(path, first_sample, gaps / rate)
                 backing_error = backing.error
             self.events.put(
                 ("finished", RecordingResult(path, frames, rate, "\n".join(errors), playable,

@@ -149,9 +149,18 @@ class SongView:
                                       values=["Minor", "Major"])
         self.scale_box.current(0)
         self.scale_box.pack(side="left")
-        self.key_hint = tk.StringVar(value="")
-        tk.Label(keys, textvariable=self.key_hint, bg=PANEL, fg=MUTED, font=self.fonts["small"],
-                 anchor="e").pack(side="right")
+        # With a key: a note outside it, sung on pitch and held, stays (not pulled into the key).
+        self.out_of_key = tk.BooleanVar(value=False)
+        self.out_of_key_box = tk.Checkbutton(
+            keys, text="키 밖 음 허용", variable=self.out_of_key, bg=PANEL, fg=MUTED,
+            activebackground=PANEL, activeforeground=IVORY, selectcolor=RAISED,
+            disabledforeground=FAINT, font=self.fonts["small"], bd=0, highlightthickness=0,
+            cursor="hand2", command=lambda: actions["out_of_key_changed"](self.out_of_key.get()),
+        )
+        self.out_of_key_box.pack(side="left", padx=(10, 0))
+        self.key_hint = tk.StringVar(value="")  # own line: the key row is full
+        tk.Label(bar, textvariable=self.key_hint, bg=PANEL, fg=MUTED, font=self.fonts["small"],
+                 anchor="w").pack(fill="x", pady=(4, 0))
         self._key_action = actions["key_changed"]
         for box in (self.key_box, self.scale_box):
             box.bind("<<ComboboxSelected>>", lambda event: self._key_action(self.selected_key()))
@@ -270,6 +279,7 @@ class SongView:
         self.key_box.configure(state="readonly" if enabled else "disabled")
         # Scale only matters once a key is chosen.
         self.scale_box.configure(state="readonly" if enabled and key is not None else "disabled")
+        self.out_of_key_box.configure(state="normal" if enabled and key is not None else "disabled")
         self.manual_key = key
 
     def show_notes_in_use(self, major_tonic) -> None:

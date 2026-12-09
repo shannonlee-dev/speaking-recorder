@@ -26,7 +26,7 @@ PRESETS = {
     (VER2, ON): dict(retune_ms=35.0, humanize=30.0, flex=30.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
     (VER2, MAX): dict(retune_ms=20.0, humanize=20.0, flex=20.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
 }
-DLL_VERSION = 9
+DLL_VERSION = 10
 
 
 _lib = None  # the loaded DLL, once
@@ -68,6 +68,10 @@ def _load():
         lib.ta_loopback_start_time.restype = ctypes.c_double
         lib.ta_loopback_read.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         lib.ta_loopback_dropped.restype = ctypes.c_uint64
+        lib.ta_set_out_of_key.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+        lib.ta_monitor_set_out_of_key.argtypes = [ctypes.c_int32]
+        lib.ta_monitor_tap_start_time.restype = ctypes.c_double
+        lib.ta_monitor_tap_filled.restype = ctypes.c_uint64
         _lib = lib
     return _lib
 
@@ -114,8 +118,10 @@ class AutoTune:
     """One stream's pitch-correction state. Not thread-safe; one caller at a time."""
 
     def __init__(self, rate: int, level: int = ON, key=None, live: bool = True,
-                 version: int = VER1, level_hint: float | None = None):
-        """level_hint: voiced RMS (dBFS) to start mode3's AutoLevel from (VER3 only)."""
+                 version: int = VER1, level_hint: float | None = None, out_of_key: bool = False):
+        """level_hint: voiced RMS (dBFS) to start mode3's AutoLevel from (VER3 only).
+        out_of_key: with a key in use, a note outside it that is sung on pitch and held
+        (about 60 ms) is kept instead of snapped into the key."""
         self._lib = _load()
         # Live: ~11 ms look-ahead. Files: ~21 ms, slightly cleaner (delay is irrelevant).
         self._handle = self._lib.ta_create_ex(float(rate), 1 if live else 0)
@@ -130,6 +136,8 @@ class AutoTune:
         self._lib.ta_set_strength(self._handle, 1.0 if level == MAX else 0.0)
         if key is not None:
             self._lib.ta_set_key(self._handle, key[0], int(key[1]))
+        if out_of_key:  # a new tuner starts strict
+            self._lib.ta_set_out_of_key(self._handle, 1)
         # Last: selecting the engine (and ta_reset) clears the hint.
         if version == VER3 and level_hint is not None:
             self._lib.ta_set_level_hint(self._handle, level_hint)
@@ -187,6 +195,7 @@ class NativeMonitor:
         self._lib = _load()
         self.running = False
         self.exclusive_input = False
+        self._out_of_key = False  # what the running engine has; a new one starts strict
 
     def start(self, input_name: str, output_name: str) -> None:
         self.stop()
@@ -196,6 +205,7 @@ class NativeMonitor:
         for exclusive in (1, 0):
             if self._lib.ta_monitor_start(input_name.encode(), output_name.encode(), exclusive, error, 1024):
                 self.running = True
+                self._out_of_key = False
                 self.exclusive_input = bool(self.info().input_exclusive)
                 return
             failures.append(error.value.decode(errors="replace"))
@@ -209,13 +219,16 @@ class NativeMonitor:
     def set_gain(self, gain: float) -> None:
         self._lib.ta_monitor_set_gain(gain)
 
-    def set_tune(self, level: int, key, version: int = VER1) -> None:
+    def set_tune(self, level: int, key, version: int = VER1, out_of_key: bool = False) -> None:
         # Engine, preset and tune go out together: the DLL re-snaps VER1 if they arrive alone.
         # mode3 (VER3) has no preset to send: the tune level picks its ON/MAX chain.
         self._lib.ta_monitor_set_engine(ENGINES[version])
         params = _classic(version, level)
         if params is not None:
             self._lib.ta_monitor_set_classic(ctypes.byref(params))
+        if out_of_key != self._out_of_key:
+            self._lib.ta_monitor_set_out_of_key(int(out_of_key))
+            self._out_of_key = out_of_key
         tonic, minor = key if key is not None else (-1, False)
         self._lib.ta_monitor_set_tune(level, tonic, int(minor))
 
@@ -245,6 +258,15 @@ class NativeMonitor:
         buffer = (ctypes.c_int16 * max_frames)()
         frames = self._lib.ta_monitor_read(buffer, max_frames)
         return bytes(buffer)[: frames * 2]
+
+    def tap_filled(self) -> int:
+        """Silent frames the DLL put into the tap for frames the device lost."""
+        return int(self._lib.ta_monitor_tap_filled())
+
+    def tap_start_time(self) -> float | None:
+        """time.perf_counter() at which the device captured the tap's first frame, or None."""
+        value = float(self._lib.ta_monitor_tap_start_time())
+        return value or None
 
 
 class NativeCaptureAudio:
@@ -277,6 +299,9 @@ class _TapStream:
         self.monitor = monitor
         self.callback = callback
         self.active = False
+        self.first_frame_time = None  # set by stop()
+        self.filled_frames = 0  # set by stop(): silence put in for frames the device lost
+        self._filled_at_start = 0
         self._stop = threading.Event()
         self._thread = None
 
@@ -295,6 +320,8 @@ class _TapStream:
                 time.sleep(0.004)
 
     def start(self):
+        self.first_frame_time = None
+        self._filled_at_start = self.monitor.tap_filled()
         self.monitor.tap(True)
         self.active = True
         self._stop.clear()
@@ -307,6 +334,10 @@ class _TapStream:
             self._thread.join(2)
         while self._deliver():  # the last samples before stop still belong to the take
             pass
+        # The device's stamp of the take's first frame; lost frames came as silence, so the
+        # whole take keeps this timeline.
+        self.first_frame_time = self.monitor.tap_start_time()
+        self.filled_frames = self.monitor.tap_filled() - self._filled_at_start
         self.monitor.tap(False)
         self.active = False
 

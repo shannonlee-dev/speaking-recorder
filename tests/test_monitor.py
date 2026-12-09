@@ -182,7 +182,8 @@ class MonitoringTests(unittest.TestCase):
         made = []
 
         class FakeTune:
-            def __init__(self, rate, level=1, key=None, live=True, version=1, level_hint=None):
+            def __init__(self, rate, level=1, key=None, live=True, version=1, level_hint=None,
+                         out_of_key=False):
                 made.append(dict(level=level, version=version))
 
             def process(self, pcm):
@@ -210,6 +211,8 @@ class FakeNative:
         self.calls = []
         self.captured = [struct.pack("<3h", 1, 2, 3), struct.pack("<2h", 4, 5)]
         self.timeouts = 0
+        self.tap_start = 0.0  # the DLL's device stamp of the tap's first frame; 0 = none
+        self.filled = 0
 
     def start(self, input_name, output_name):
         self.calls.append(("start", input_name, output_name))
@@ -223,8 +226,8 @@ class FakeNative:
     def set_gain(self, gain):
         self.calls.append(("gain", gain))
 
-    def set_tune(self, level, key, version=1):
-        self.calls.append(("tune", level, key, version))
+    def set_tune(self, level, key, version=1, out_of_key=False):
+        self.calls.append(("tune", level, key, version) + (("out of key",) if out_of_key else ()))
 
     def key(self):
         return 0
@@ -247,6 +250,12 @@ class FakeNative:
 
     def read(self, max_frames=4096):
         return self.captured.pop(0) if self.captured else b""
+
+    def tap_start_time(self):
+        return self.tap_start or None
+
+    def tap_filled(self):
+        return self.filled
 
 
 class _RecordingLib:
@@ -276,6 +285,19 @@ class NativeMonitorPathTests(unittest.TestCase):
         monitor.set_autotune(0, None, 3)  # SELF
         self.assertFalse(hasattr(monitor, "set_gate"))
         self.assertEqual([c for c in native.calls if c[0] == "gate"], [])
+        monitor.stop()
+
+    def test_out_of_key_mode_reaches_the_engine_and_survives_a_restart(self):
+        native = FakeNative()
+        monitor = Monitor(DuplexAudio(), native)
+        monitor.start(0, 3)
+        monitor.set_autotune(1, (4, True), 2, out_of_key=True)
+        self.assertEqual(native.calls[-1], ("tune", 1, (4, True), 2, "out of key"))
+        monitor.stop()
+        monitor.start(0, 3)  # e.g. another output: the mode comes back with the engine
+        self.assertEqual(native.calls[-1], ("tune", 1, (4, True), 2, "out of key"))
+        monitor.set_autotune(1, (4, True), 2)
+        self.assertEqual(native.calls[-1], ("tune", 1, (4, True), 2))
         monitor.stop()
 
     def test_native_engine_is_preferred_and_controlled(self):
@@ -342,14 +364,17 @@ class NativeMonitorPathTests(unittest.TestCase):
         with patch("speaking_recorder.tune.AutoTune") as tuner:
             monitor.set_autotune(2, (9, True), 3)
             # A fresh mode3 tuner here restarts its AutoLevel: start it at the target level.
-            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0)
+            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0,
+                                          out_of_key=False)
             tuner.reset_mock()
             monitor.stop()
             monitor.start(0, 3)
-            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0)
+            tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0,
+                                          out_of_key=False)
             tuner.reset_mock()
             monitor.set_autotune(1, None, 2)
-            tuner.assert_called_once_with(monitor.rate, 1, None, version=2, level_hint=None)
+            tuner.assert_called_once_with(monitor.rate, 1, None, version=2, level_hint=None,
+                                          out_of_key=False)
         monitor.stop()
 
     def test_ver3_selects_mode3_engine_without_classic_preset(self):

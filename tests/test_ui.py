@@ -1074,6 +1074,37 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(native.calls[-1], ("tune", 0, (9, True), 3))  # level 0 on mode3, not engine "SELF"
         song.shutdown()
 
+    def test_out_of_key_mode_needs_a_key_and_goes_with_the_take(self):
+        from unittest.mock import patch
+
+        song, native = self.listening_song()
+        view = song.view
+        song.update_buttons()
+        self.assertEqual(str(view.out_of_key_box.cget("state")), "disabled")  # automatic key
+        view.key_box.current(5)  # E (minor)
+        view.key_box.event_generate("<<ComboboxSelected>>")
+        self.root.update()
+        self.assertEqual(str(view.out_of_key_box.cget("state")), "normal")
+        view.out_of_key_box.invoke()
+        self.assertTrue(song.out_of_key)
+        song.toggle_listen(1)  # VER1 ON: the take gets tuned with the mode it started with
+        self.assertEqual(native.calls[-1], ("tune", 1, (4, True), 1, "out of key"))
+        with patch("speaking_recorder.tune.apply_to_take") as apply:
+            song.start()
+            self.wait_for(lambda: song.state == "recording")
+            view.out_of_key_box.invoke()  # switching mid-take changes only what is heard
+            self.assertEqual(native.calls[-1], ("tune", 1, (4, True), 1))
+            song.stop()
+            self.wait_for(lambda: apply.called and song.state == "idle")
+        self.assertTrue(apply.call_args.kwargs["out_of_key"])
+        view.out_of_key_box.invoke()
+        view.key_box.current(0)  # automatic: the mode has no key to step out of
+        view.key_box.event_generate("<<ComboboxSelected>>")
+        self.root.update()
+        self.assertEqual(native.calls[-1], ("tune", 1, None, 1))
+        self.assertEqual(str(view.out_of_key_box.cget("state")), "disabled")
+        song.shutdown()
+
     def test_ctrl_i_toggles_self(self):
         song, native = self.listening_song()
         self.root.deiconify()

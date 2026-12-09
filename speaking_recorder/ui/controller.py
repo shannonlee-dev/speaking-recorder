@@ -72,6 +72,8 @@ class RecorderApp:
         self.tune_version_take = tune.VER1
         self.autotune_key = None  # (tonic, minor) chosen to match the beat; None = automatic
         self.take_key = None
+        self.out_of_key = False  # "키 밖 음 허용": only acts with a chosen key (loose())
+        self.take_out_of_key = False
         self.tune_events = queue.Queue()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         actions = {
@@ -89,6 +91,7 @@ class RecorderApp:
                 monitor_output_changed=self.restart_monitor,
                 monitor_volume=self.set_monitor_volume,
                 key_changed=self.key_changed,
+                out_of_key_changed=self.out_of_key_changed,
             )
         view = SongView if mode is SONG else RecorderView
         self.view = view(root, self.folder, mode, actions)
@@ -314,7 +317,8 @@ class RecorderApp:
             # The dry voice through the app: tuning off (mode3 at level 0).
             if self.autotune_ready:
                 try:
-                    self.monitor.set_autotune(tune.OFF, self.autotune_key, tune.VER3)
+                    self.monitor.set_autotune(tune.OFF, self.autotune_key, tune.VER3,
+                                              self.loose(self.autotune_key))
                 except OSError as exc:
                     messagebox.showerror("SELF 시작 실패", str(exc), parent=self.root)
                     return
@@ -322,7 +326,8 @@ class RecorderApp:
         elif self.autotune_ready:
             level = (self.autotune_level + 1) % 3 if same and self.autotune_level else tune.ON
             try:
-                self.monitor.set_autotune(level, self.autotune_key, version)
+                self.monitor.set_autotune(level, self.autotune_key, version,
+                                          self.loose(self.autotune_key))
             except OSError as exc:
                 messagebox.showerror(f"{TUNE_NAMES[version]} 시작 실패", str(exc),
                                      parent=self.root)
@@ -348,7 +353,8 @@ class RecorderApp:
             return
         self.autotune_level = tune.OFF
         try:
-            self.monitor.set_autotune(tune.OFF, self.autotune_key, self.autotune_version)
+            self.monitor.set_autotune(tune.OFF, self.autotune_key, self.autotune_version,
+                                      self.loose(self.autotune_key))
         except OSError:
             pass
 
@@ -358,14 +364,31 @@ class RecorderApp:
         # SELF listens on mode3 at level 0 (dry); it is not an engine of its own.
         version = tune.VER3 if self.autotune_version == SELF else self.autotune_version
         try:
-            self.monitor.set_autotune(self.autotune_level, key, version)
+            self.monitor.set_autotune(self.autotune_level, key, version, self.loose(key))
         except OSError as exc:
             messagebox.showerror("튠 키 변경 실패", str(exc), parent=self.root)
             return
         self.autotune_key = key
         self.update_buttons()
 
-    def begin_tuning(self, path, level, key, version=tune.VER1):
+    def loose(self, key) -> bool:
+        """Out-of-key notes pass only with a chosen key."""
+        return self.out_of_key and key is not None
+
+    def out_of_key_changed(self, on: bool):
+        from tkinter import messagebox
+
+        version = tune.VER3 if self.autotune_version == SELF else self.autotune_version
+        previous, self.out_of_key = self.out_of_key, on
+        try:
+            self.monitor.set_autotune(self.autotune_level, self.autotune_key, version,
+                                      self.loose(self.autotune_key))
+        except OSError as exc:
+            self.out_of_key = previous
+            self.view.out_of_key.set(previous)
+            messagebox.showerror("튠 모드 변경 실패", str(exc), parent=self.root)
+
+    def begin_tuning(self, path, level, key, version=tune.VER1, out_of_key=False):
         self.state = "tuning"
         self.tuning_name = TUNE_NAMES[version]
         self.view.status.set(f"{self.tuning_name} 적용 중…")
@@ -374,7 +397,8 @@ class RecorderApp:
 
         def work():
             try:
-                tune.apply_to_take(path, level=level, key=key, version=version)
+                tune.apply_to_take(path, level=level, key=key, version=version,
+                                   out_of_key=out_of_key)
                 events.put((path, None))
             except Exception as exc:
                 events.put((path, str(exc)))
@@ -420,6 +444,7 @@ class RecorderApp:
         self.tune_take = self.autotune_level
         self.tune_version_take = self.autotune_version
         self.take_key = self.autotune_key
+        self.take_out_of_key = self.loose(self.autotune_key)
         self.view.timer.set("00:00")
         self.view.status.set("마이크 여는 중…")
         self.update_buttons()
@@ -585,7 +610,8 @@ class RecorderApp:
         self.update_buttons()
         if self.tune_take and result.path is not None and not discard \
                 and not result.error and not self.close_mode:
-            self.begin_tuning(result.path, self.tune_take, self.take_key, self.tune_version_take)
+            self.begin_tuning(result.path, self.tune_take, self.take_key, self.tune_version_take,
+                              self.take_out_of_key)
             return
         if result.error:
             self.close_mode = None

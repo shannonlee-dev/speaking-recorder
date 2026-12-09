@@ -137,7 +137,8 @@ class TakeRecordTests(unittest.TestCase):
 
 class _OldLib:
     """Stand-in for an older ta_autotune.dll: version 5 lacks engine selection, version 6
-    lacks the mode3 level calls, version 7 the gate, version 8 the MR capture."""
+    lacks the mode3 level calls, version 7 the gate, version 8 the MR capture, version 9
+    the out-of-key mode and the tap timing."""
 
     MISSING = {
         5: ("ta_set_engine", "ta_set_classic", "ta_monitor_set_engine", "ta_monitor_set_classic",
@@ -145,6 +146,8 @@ class _OldLib:
         6: ("ta_set_level", "ta_set_level_hint", "ta_set_gate", "ta_set_gate_floor_hint", "ta_monitor_set_gate"),
         7: ("ta_set_gate", "ta_set_gate_floor_hint", "ta_monitor_set_gate"),
         8: ("ta_loopback_start", "ta_loopback_start_time", "ta_loopback_read", "ta_loopback_dropped"),
+        9: ("ta_set_out_of_key", "ta_monitor_set_out_of_key", "ta_monitor_tap_start_time",
+            "ta_monitor_tap_filled"),
     }
 
     def __init__(self, version=5):
@@ -171,7 +174,7 @@ class OldDllTests(unittest.TestCase):
         """A DLL without the new symbols makes song mode fall back instead of raising."""
         from unittest.mock import patch
 
-        for version in (5, 6, 7, 8):
+        for version in (5, 6, 7, 8, 9):
             with self.subTest(version=version), patch.object(native, "_lib", None), \
                     patch.object(native.sys, "platform", "win32"), \
                     patch.object(native.ctypes, "CDLL", return_value=_OldLib(version)):
@@ -306,8 +309,8 @@ class AutoTuneTests(unittest.TestCase):
         self.assertEqual(len(tuner.process(bytes(960))), 960)
         tuner.close()
 
-    def test_dll_is_version_9(self):
-        self.assertEqual(native._load().ta_version(), 9)
+    def test_dll_is_version_10(self):
+        self.assertEqual(native._load().ta_version(), 10)
         self.assertEqual(tune.AutoTune(RATE, version=tune.VER3).latency, 59)
 
     def test_mr_capture_keeps_the_perf_counter_timeline(self):
@@ -493,6 +496,28 @@ class AutoTuneTests(unittest.TestCase):
             tune.tune_file(source, folder / "v2.wav", tune.ON, version=tune.VER2)
             self.assertLess(cents_spread(folder / "v3.wav"), 5)
             self.assertGreater(cents_spread(folder / "v2.wav"), 15)
+
+    def test_out_of_key_mode_keeps_a_held_note_outside_the_key(self):
+        """D#4 sung 20 cents sharp in E minor. Strict: VER1 pulls it towards E, VER2/VER3
+        (Flex) leave a note that far from the key alone. The new mode tunes it onto D#."""
+        d_sharp = 440 * 2 ** (-6 / 12)
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            write_tone(folder / "d_sharp.wav", d_sharp * 2 ** (20 / 1200))
+            for version in (tune.VER1, tune.VER2, tune.VER3):
+                with self.subTest(version=version):
+                    tune.tune_file(folder / "d_sharp.wav", folder / "strict.wav", tune.ON, (4, True),
+                                   version=version)
+                    tune.tune_file(folder / "d_sharp.wav", folder / "loose.wav", tune.ON, (4, True),
+                                   version=version, out_of_key=True)
+                    strict = 1200 * math.log2(measure_hz(folder / "strict.wav") / d_sharp)
+                    loose = 1200 * math.log2(measure_hz(folder / "loose.wav") / d_sharp)
+                    if version == tune.VER1:  # its ON level leaves a little of the deviation
+                        self.assertAlmostEqual(loose, 0, delta=10)  # on D#
+                        self.assertGreater(strict, 80)  # on E
+                    else:
+                        self.assertAlmostEqual(loose, 0, delta=3)  # on D#
+                        self.assertAlmostEqual(strict, 20, delta=3)  # left alone
 
     def test_take_is_tuned_aligned_and_original_kept(self):
         with TemporaryDirectory() as temp:

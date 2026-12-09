@@ -18,7 +18,7 @@ speaking_recorder/
 │   ├── mix.py         믹스(audioop, 32-bit 여유): 목소리를 MR 타임라인에 배치, 재생(Player), 파형, 내보내기
 │   └── monitor.py     라이브 듣기: DLL 엔진 우선, 실패하면 PortAudio duplex 스트림
 ├── tune/              튠과 MR 녹음: ta_autotune.dll 바인딩
-│   ├── native.py      DLL 로드(C ABI v9), AutoTune(스트림 하나), NativeMonitor, NativeCaptureAudio, LoopbackCapture
+│   ├── native.py      DLL 로드(C ABI v10), AutoTune(스트림 하나), NativeMonitor, NativeCaptureAudio, LoopbackCapture
 │   ├── render.py      테이크 오프라인 튠(tune_file, apply_to_take), mode3 레벨 힌트와 잔향 꼬리
 │   ├── notes.py       음 이름, 음정 설명, 비트 키 스케일
 │   └── ta_autotune.dll
@@ -56,7 +56,7 @@ assets/ licenses/      아이콘, 외부 라이선스 원문
 **MR(Song)**
 - 녹음을 시작하면 `tune.LoopbackCapture`가 DLL의 process loopback으로 이 프로세스 트리를 뺀 PC 소리를 48 kHz 스테레오로 받는다. 그래서 모니터(같은 프로세스) 소리는 MR에 들어가지 않는다.
 - 녹음 작업 스레드가 MR도 소유한다. 마이크보다 먼저 시작하고 50 ms마다 읽어 `.mr/<이름>.wav`에 쓰고, 마이크와 함께 멈춘다. MR 실패는 테이크를 실패시키지 않는다(`RecordingResult.backing_error`). 디지털 무음 MR은 지운다.
-- 정렬: DLL 캡처의 프레임 k는 `start_time + k/48000`(QPC, `time.perf_counter`와 같은 시계)이고 재생이 없는 구간은 무음으로 채운다. 녹음기는 첫 마이크 블록의 시각으로 목소리 시작을 구해 `.mr/<이름>.json`에 `voice_start_ms`로 남긴다. 믹스는 여기서 `LATENCY_MS`(헤드폰 출력·마이크 입력 지연 추정)를 빼고 사용자의 싱크를 더해 목소리를 놓는다. 마이크와 헤드폰이 같은 인터페이스 시계라 드리프트 보정은 하지 않는다.
+- 정렬: DLL 캡처의 프레임 k는 `start_time + k/48000`(QPC, `time.perf_counter`와 같은 시계)이고 재생이 없는 구간은 무음으로 채운다. 녹음기는 목소리 시작 시각을 `.mr/<이름>.json`에 `voice_start_ms`로 남긴다. DLL 모니터로 녹음하면 장치가 찍은 첫 프레임 시각(`ta_monitor_tap_start_time`)을 쓰고, PortAudio로 녹음하면 첫 콜백 시각에서 블록 길이를 뺀다. DLL 탭은 장치 위치로 끊긴 프레임을 알아내 무음으로 채우므로 입력이 끊겨도 목소리가 MR보다 앞당겨지지 않는다(채운 길이는 `voice_gaps_ms`). 믹스는 `LATENCY_MS`를 빼고 사용자의 싱크를 더해 목소리를 놓는다. 11 ms는 다른 앱이 낸 클릭을 헤드폰 누설로 마이크가 들은 측정값(MiniFuse, 두 녹음 경로, 10회: −4–26 ms, 한 테이크 안에서는 0.1 ms 이내로 일정)의 가운데다. 120초 측정에서 마이크와 MR 사이의 드리프트는 없었다.
 - 믹스 계산은 표준 라이브러리 `audioop`(C 루프)로 한다. NumPy는 단일 EXE 크기와 시작 시간을 두 배로 늘려 쓰지 않는다(spec에서 제외). Python 3.13부터는 `audioop-lts`가 같은 모듈을 제공한다.
 - 믹스 설정(볼륨·뮤트·싱크)은 같은 JSON에 저장된다. 솔로는 저장하지 않는다. 원본 WAV는 바꾸지 않는다. 튠은 목소리 파일만 바꾸므로 MR과의 정렬이 유지된다.
 
@@ -68,7 +68,7 @@ assets/ licenses/      아이콘, 외부 라이선스 원문
 
 ## 네이티브 DLL
 
-`tune/ta_autotune.dll`은 같은 저자의 별도 프로젝트 trap-autotune(MIT)에서 빌드한다. 엔진: 0 = 하드튠(VER1), 1 = Classic(VER2), 2 = mode3 보컬 체인(VER3). v9에 MR 캡처(`ta_loopback_*`)가 추가됐다.
+`tune/ta_autotune.dll`은 같은 저자의 별도 프로젝트 trap-autotune(MIT)에서 빌드한다. 엔진: 0 = 하드튠(VER1), 1 = Classic(VER2), 2 = mode3 보컬 체인(VER3). v9에 MR 캡처(`ta_loopback_*`), v10에 키 밖 음 허용(`ta_set_out_of_key`, `ta_monitor_set_out_of_key`)과 탭 시각(`ta_monitor_tap_start_time`, `ta_monitor_tap_filled`)이 추가됐다.
 정적 CRT, x64, 런타임 의존성이 없다. VER2 프리셋은 `tune/native.py`의 `PRESETS`에 있어 DLL을 다시 빌드하지 않고 조정할 수 있다.
 
 ```bash

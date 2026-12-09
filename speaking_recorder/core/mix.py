@@ -25,9 +25,11 @@ from .takes import backing_track, read_mix_record, write_mix_record
 
 RATE = 48000
 # The voice is recorded this much later than the MR it went with: the MR reaches the
-# headphones a little after the loopback hears it, and the mic delivers the voice a little
-# after it was sung. An estimate; the sync slider fixes what is left.
-LATENCY_MS = 30.0
+# headphones a little after the loopback hears it. Measured with clicks from another app
+# heard by the mic through the headphones (MiniFuse, both capture paths, 10 takes): -4 to 26 ms, fixed
+# within a take but different at each start; this is the middle. The sync slider fixes
+# what is left.
+LATENCY_MS = 11.0
 SYNC_RANGE_MS = 300
 MAX_VOLUME = 2.0
 EXPORT_PEAK = 0.98  # an export that would clip is turned down to this peak
