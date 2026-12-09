@@ -183,7 +183,7 @@ class MonitoringTests(unittest.TestCase):
 
         class FakeTune:
             def __init__(self, rate, level=1, key=None, live=True, version=1, level_hint=None,
-                         out_of_key=False):
+                         out_of_key=False, mix=False):
                 made.append(dict(level=level, version=version))
 
             def process(self, pcm):
@@ -226,8 +226,9 @@ class FakeNative:
     def set_gain(self, gain):
         self.calls.append(("gain", gain))
 
-    def set_tune(self, level, key, version=1, out_of_key=False):
-        self.calls.append(("tune", level, key, version) + (("out of key",) if out_of_key else ()))
+    def set_tune(self, level, key, version=1, out_of_key=False, mix=False):
+        self.calls.append(("tune", level, key, version) + (("out of key",) if out_of_key else ())
+                          + (("mix",) if mix else ()))
 
     def key(self):
         return 0
@@ -365,16 +366,16 @@ class NativeMonitorPathTests(unittest.TestCase):
             monitor.set_autotune(2, (9, True), 3)
             # A fresh mode3 tuner here restarts its AutoLevel: start it at the target level.
             tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0,
-                                          out_of_key=False)
+                                          out_of_key=False, mix=False)
             tuner.reset_mock()
             monitor.stop()
             monitor.start(0, 3)
             tuner.assert_called_once_with(monitor.rate, 2, (9, True), version=3, level_hint=-18.0,
-                                          out_of_key=False)
+                                          out_of_key=False, mix=False)
             tuner.reset_mock()
             monitor.set_autotune(1, None, 2)
             tuner.assert_called_once_with(monitor.rate, 1, None, version=2, level_hint=None,
-                                          out_of_key=False)
+                                          out_of_key=False, mix=False)
         monitor.stop()
 
     def test_ver3_selects_mode3_engine_without_classic_preset(self):

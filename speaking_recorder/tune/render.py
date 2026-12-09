@@ -91,14 +91,15 @@ def _ring_out(tuner: AutoTune, rate: int) -> bytes:
 
 
 def tune_file(source: Path, destination: Path, level: int = ON, key=None,
-              chunk: int = 1 << 16, version: int = VER1, out_of_key: bool = False) -> None:
+              chunk: int = 1 << 16, version: int = VER1, out_of_key: bool = False,
+              mix: bool = False) -> None:
     """Tune a mono 16-bit WAV; output is time-aligned with the input (latency removed).
 
     VER3 (mode3) starts its AutoLevel from the whole take's voiced level and keeps the
     reverb/delay tail, so its file can be up to TAIL_MAX_SECONDS longer than the input."""
-    if level == OFF:
+    if level == OFF and not mix:
         raise ValueError("튠 없는 렌더는 할 수 없습니다.")
-    ring_out = version == VER3
+    ring_out = version == VER3 or mix
     with wave.open(str(source), "rb") as reader:
         if reader.getnchannels() != 1 or reader.getsampwidth() != 2:
             raise ValueError("모노 16-bit WAV만 하드튠할 수 있습니다.")
@@ -106,7 +107,7 @@ def tune_file(source: Path, destination: Path, level: int = ON, key=None,
         total = reader.getnframes()
         hint = voiced_rms_dbfs(reader) if ring_out else None
         tuner = AutoTune(rate, level, key, live=False, version=version, level_hint=hint,
-                         out_of_key=out_of_key)
+                         out_of_key=out_of_key, mix=mix)
         try:
             with wave.open(str(destination), "wb") as writer:
                 writer.setnchannels(1)
@@ -136,13 +137,13 @@ def tune_file(source: Path, destination: Path, level: int = ON, key=None,
 
 
 def apply_to_take(path: Path, level: int = ON, key=None, version: int = VER1,
-                  out_of_key: bool = False) -> Path:
+                  out_of_key: bool = False, mix: bool = False) -> Path:
     """Replace a take with its tuned version; return where the raw original
     was kept. What was applied is recorded next to it (take_processing reads it)."""
     temp = path.with_name(path.name + ".tuning")
     raw = raw_original(path)
     try:
-        tune_file(path, temp, level, key, version=version, out_of_key=out_of_key)
+        tune_file(path, temp, level, key, version=version, out_of_key=out_of_key, mix=mix)
         raw.parent.mkdir(exist_ok=True)
         os.replace(path, raw)
     except BaseException:
@@ -155,7 +156,8 @@ def apply_to_take(path: Path, level: int = ON, key=None, version: int = VER1,
         temp.unlink(missing_ok=True)
         raise
     try:
-        record_path(path).write_text(json.dumps({"tune": True}), encoding="utf-8")
+        record = {"tune": True} if level != OFF else {"mix": True}
+        record_path(path).write_text(json.dumps(record), encoding="utf-8")
     except OSError:
         pass  # the badge then reads "tune", as for takes from before the record existed
     return raw

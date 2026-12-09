@@ -138,7 +138,7 @@ class TakeRecordTests(unittest.TestCase):
 class _OldLib:
     """Stand-in for an older ta_autotune.dll: version 5 lacks engine selection, version 6
     lacks the mode3 level calls, version 7 the gate, version 8 the MR capture, version 9
-    the out-of-key mode and the tap timing."""
+    the out-of-key mode and the tap timing, version 10 the mix."""
 
     MISSING = {
         5: ("ta_set_engine", "ta_set_classic", "ta_monitor_set_engine", "ta_monitor_set_classic",
@@ -148,6 +148,7 @@ class _OldLib:
         8: ("ta_loopback_start", "ta_loopback_start_time", "ta_loopback_read", "ta_loopback_dropped"),
         9: ("ta_set_out_of_key", "ta_monitor_set_out_of_key", "ta_monitor_tap_start_time",
             "ta_monitor_tap_filled"),
+        10: ("ta_set_mix", "ta_monitor_set_mix"),
     }
 
     def __init__(self, version=5):
@@ -174,7 +175,7 @@ class OldDllTests(unittest.TestCase):
         """A DLL without the new symbols makes song mode fall back instead of raising."""
         from unittest.mock import patch
 
-        for version in (5, 6, 7, 8, 9):
+        for version in (5, 6, 7, 8, 9, 10):
             with self.subTest(version=version), patch.object(native, "_lib", None), \
                     patch.object(native.sys, "platform", "win32"), \
                     patch.object(native.ctypes, "CDLL", return_value=_OldLib(version)):
@@ -309,8 +310,8 @@ class AutoTuneTests(unittest.TestCase):
         self.assertEqual(len(tuner.process(bytes(960))), 960)
         tuner.close()
 
-    def test_dll_is_version_10(self):
-        self.assertEqual(native._load().ta_version(), 10)
+    def test_dll_is_version_11(self):
+        self.assertEqual(native._load().ta_version(), 11)
         self.assertEqual(tune.AutoTune(RATE, version=tune.VER3).latency, 59)
 
     def test_mr_capture_keeps_the_perf_counter_timeline(self):
@@ -518,6 +519,33 @@ class AutoTuneTests(unittest.TestCase):
                     else:
                         self.assertAlmostEqual(loose, 0, delta=3)  # on D#
                         self.assertAlmostEqual(strict, 20, delta=3)  # left alone
+
+    def test_mix_adds_the_vocal_chain_to_ver1_and_to_the_dry_voice(self):
+        """VER1 + mix and SELF (VER3 at OFF) + mix: aligned, reverb tail kept, sound changed;
+        a VER3 take is the same with or without the switch."""
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            frames = write_voice(folder / "voice.wav")
+            tune.tune_file(folder / "voice.wav", folder / "v1.wav", tune.ON)
+            tune.tune_file(folder / "voice.wav", folder / "v1mix.wav", tune.ON, mix=True)
+            tune.tune_file(folder / "voice.wav", folder / "self.wav", tune.OFF, version=tune.VER3,
+                           mix=True)
+            for name in ("v1mix.wav", "self.wav"):
+                with wave.open(str(folder / name), "rb") as r:
+                    self.assertGreater(r.getnframes(), frames)  # the reverb rings out
+                    self.assertLessEqual(r.getnframes(), frames + int(render.TAIL_MAX_SECONDS * RATE))
+            self.assertNotEqual((folder / "v1.wav").read_bytes()[44:44 + frames * 2],
+                                (folder / "v1mix.wav").read_bytes()[44:44 + frames * 2])
+            tune.tune_file(folder / "voice.wav", folder / "v3.wav", tune.ON, version=tune.VER3)
+            tune.tune_file(folder / "voice.wav", folder / "v3mix.wav", tune.ON, version=tune.VER3,
+                           mix=True)
+            self.assertEqual((folder / "v3.wav").read_bytes(), (folder / "v3mix.wav").read_bytes())
+            with self.assertRaises(ValueError):  # nothing to do without tune or mix
+                tune.tune_file(folder / "voice.wav", folder / "none.wav", tune.OFF)
+            take = folder / "self_take.wav"
+            write_voice(take)
+            tune.apply_to_take(take, tune.OFF, version=tune.VER3, mix=True)
+            self.assertEqual(take_processing(take), "mix")
 
     def test_take_is_tuned_aligned_and_original_kept(self):
         with TemporaryDirectory() as temp:

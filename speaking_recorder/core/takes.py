@@ -60,15 +60,17 @@ def record_path(path: Path) -> Path:
 
 
 def take_processing(path: Path) -> str | None:
-    """"tune" (tuned), "gate" (gated only, by the removed noise gate) or None (untouched
-    original). A kept original without a readable record is a take from before the record:
-    "tune"."""
+    """"tune" (tuned), "mix" (SELF with the mix: not tuned), "gate" (gated only, by the
+    removed noise gate) or None (untouched original). A kept original without a readable
+    record is a take from before the record: "tune"."""
     if not raw_original(path).exists():
         return None
     try:
         record = json.loads(record_path(path).read_text(encoding="utf-8"))
         if not record.get("tune") and record.get("gate"):
             return "gate"
+        if not record.get("tune") and record.get("mix"):
+            return "mix"
     except (OSError, ValueError, AttributeError):
         pass
     return "tune"

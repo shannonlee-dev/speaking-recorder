@@ -49,6 +49,7 @@ class Monitor:
         self.version = 1   # tune.VER1 / VER2 / VER3 (VER3 = mode3 vocal chain)
         self.key = None    # (tonic, minor) from the beat, or None = automatic
         self.out_of_key = False  # with a key: held notes outside it pass (tune.AutoTune)
+        self.mix = False  # VER3's mixing/reverb after VER1/VER2 or the dry voice
         self.tuner = None  # replaced atomically; the callback reads it once per block
         self._peak = 0
         self._lock = threading.Lock()
@@ -147,7 +148,7 @@ class Monitor:
                 self._timeouts = self.native.info().wait_timeouts
                 self.rate = self.native.info().sample_rate
                 self.native.set_gain(self._gain)
-                self.set_autotune(self.autotune, self.key, self.version, self.out_of_key)
+                self.set_autotune(self.autotune, self.key, self.version, self.out_of_key, self.mix)
                 return
         hosts = self.audio.query_hostapis()
         out_info = devices[output]
@@ -201,7 +202,7 @@ class Monitor:
                 continue
             self.stream, self.rate = stream, rate
             try:
-                self.set_autotune(self.autotune, self.key, self.version, self.out_of_key)
+                self.set_autotune(self.autotune, self.key, self.version, self.out_of_key, self.mix)
             except Exception:
                 self.stop()  # never leave the untuned voice playing behind a failed start
                 raise
@@ -211,22 +212,24 @@ class Monitor:
             "확인하세요.\n" + "\n".join(failures)
         )
 
-    def set_autotune(self, level: int, key=None, version: int = 1, out_of_key: bool = False) -> None:
+    def set_autotune(self, level: int, key=None, version: int = 1, out_of_key: bool = False,
+                     mix: bool = False) -> None:
         """Set live pitch correction level and key; adds the tuner's fixed delay while on.
-        On failure the previous level and key stay in effect."""
+        mix also processes level OFF (SELF: VER3 at OFF). On failure the previous settings
+        stay in effect."""
         if self.using_native:
-            self.native.set_tune(level, key, version, out_of_key)
-        elif self.stream is not None and level:
+            self.native.set_tune(level, key, version, out_of_key, mix)
+        elif self.stream is not None and (level or mix):
             from .. import tune
 
             # Each change builds a fresh tuner here, restarting mode3's AutoLevel; start it at
             # its target level (0 dB gain, like a fresh native monitor). Other versions ignore it.
-            hint = FALLBACK_LEVEL_HINT_DBFS if version == tune.VER3 else None
+            hint = FALLBACK_LEVEL_HINT_DBFS if version == tune.VER3 or mix else None
             self.tuner = tune.AutoTune(self.rate, level, key, version=version, level_hint=hint,
-                                       out_of_key=out_of_key)
+                                       out_of_key=out_of_key, mix=mix)
         else:
             self.tuner = None
-        self.autotune, self.key, self.version, self.out_of_key = level, key, version, out_of_key
+        self.autotune, self.key, self.version, self.out_of_key, self.mix = level, key, version, out_of_key, mix
 
     def stop(self) -> None:
         if self.using_native:

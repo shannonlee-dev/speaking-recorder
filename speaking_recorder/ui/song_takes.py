@@ -151,7 +151,7 @@ class SongTakes:
             seconds = int(record.seconds)
             # "gate": a take processed by the removed noise gate (its record still says so).
             badge = "   ·   MR" if has_backing(record.path) else ""
-            badge += {"tune": "   ·   튠", "gate": "   ·   게이트"}.get(take_processing(record.path), "")
+            badge += {"tune": "   ·   튠", "mix": "   ·   믹스", "gate": "   ·   게이트"}.get(take_processing(record.path), "")
             tk.Label(info, text=f"{when:%H:%M}   ·   {seconds // 60:02d}:{seconds % 60:02d}{badge}",
                      anchor="w", bg=bg, fg=MUTED, font=("Segoe UI", 9)).pack(fill="x")
             delete = tk.Label(row, text="✕", bg=bg, fg=FAINT, font=("Segoe UI", 10),

@@ -666,7 +666,9 @@ class ModeTests(unittest.TestCase):
         self.assertTrue((take.parent / ".raw" / take.name).exists(), "raw original kept")
         self.assertEqual(song.take_key, (9, False))
         self.assertTrue(take.exists())
-        self.assertEqual(song.view.status.get(), "하드튠 적용 완료")
+        # A fresh install has the 믹스 switch on: the take gets VER3's mix after the tune.
+        self.assertTrue(song.view.mix.get())
+        self.assertEqual(song.view.status.get(), "하드튠 + 믹스 적용 완료")
         song.toggle_listen()
         self.assertEqual(song.autotune_level, 0)
         self.assertEqual(song.view.listen_buttons[1].cget("text"), "OFF")
@@ -763,9 +765,11 @@ class ModeTests(unittest.TestCase):
         self.assertFalse(view.pitch_live)
         song.shutdown()
 
-    def song_app(self):
-        from speaking_recorder.config import SONG
+    def song_app(self, mix=False):
+        """Song mode; the 믹스 switch (on in a fresh install) off unless a test is about it."""
+        from speaking_recorder.config import SONG, save_mix
 
+        save_mix(self.folder / SONG.settings_name, mix)
         song = ui_app.RecorderApp(self.root, FakeAudio(), SONG)
         self.wait_for(lambda: song.state == "idle")
         return song
@@ -1103,6 +1107,35 @@ class ModeTests(unittest.TestCase):
         self.root.update()
         self.assertEqual(native.calls[-1], ("tune", 1, None, 1))
         self.assertEqual(str(view.out_of_key_box.cget("state")), "disabled")
+        song.shutdown()
+
+    def test_mix_switch_reaches_the_engine_is_saved_and_mixes_self_takes(self):
+        from unittest.mock import patch
+
+        from speaking_recorder.config import SONG, load_mix
+
+        song, native = self.listening_song()
+        self.assertFalse(song.view.mix.get())
+        song.toggle_listen(ui_app.SELF)
+        self.assertEqual(native.calls[-1], ("tune", 0, None, 3))
+        song.view.mix_box.invoke()
+        self.assertEqual(native.calls[-1], ("tune", 0, None, 3, "mix"))  # dry voice + mix
+        self.assertTrue(load_mix(self.folder / SONG.settings_name))
+        self.assertIn("내 목소리 듣는 중 + 믹스", song.view.monitor_status.get())
+        with patch("speaking_recorder.tune.apply_to_take") as apply:
+            song.start()
+            self.wait_for(lambda: song.state == "recording")
+            song.stop()
+            self.wait_for(lambda: apply.called and song.state == "idle")
+        args = apply.call_args  # SELF takes: VER3 at OFF with the mix
+        self.assertEqual((args.kwargs["level"], args.kwargs["version"], args.kwargs["mix"]),
+                         (0, 3, True))
+        self.assertEqual(song.view.status.get(), "믹스 적용 완료")
+        song.toggle_listen(3)  # VER3 tunes with its own chain: the switch is passed, DLL skips
+        self.assertEqual(native.calls[-1], ("tune", 1, None, 3, "mix"))
+        song.view.mix_box.invoke()
+        self.assertEqual(native.calls[-1], ("tune", 1, None, 3))
+        self.assertFalse(load_mix(self.folder / SONG.settings_name))
         song.shutdown()
 
     def test_ctrl_i_toggles_self(self):

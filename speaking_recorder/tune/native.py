@@ -26,7 +26,7 @@ PRESETS = {
     (VER2, ON): dict(retune_ms=35.0, humanize=30.0, flex=30.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
     (VER2, MAX): dict(retune_ms=20.0, humanize=20.0, flex=20.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
 }
-DLL_VERSION = 10
+DLL_VERSION = 11
 
 
 _lib = None  # the loaded DLL, once
@@ -72,6 +72,8 @@ def _load():
         lib.ta_monitor_set_out_of_key.argtypes = [ctypes.c_int32]
         lib.ta_monitor_tap_start_time.restype = ctypes.c_double
         lib.ta_monitor_tap_filled.restype = ctypes.c_uint64
+        lib.ta_set_mix.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+        lib.ta_monitor_set_mix.argtypes = [ctypes.c_int32]
         _lib = lib
     return _lib
 
@@ -106,6 +108,11 @@ def _bind(lib) -> None:
     lib.ta_state.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_float)] * 3
 
 
+def mix_level(level: int, mix: bool) -> int:
+    """The DLL's mix level: the tune level's preset (MAX adds the delay), ON without tuning."""
+    return (level or ON) if mix else 0
+
+
 def available() -> bool:
     try:
         _load()
@@ -118,10 +125,13 @@ class AutoTune:
     """One stream's pitch-correction state. Not thread-safe; one caller at a time."""
 
     def __init__(self, rate: int, level: int = ON, key=None, live: bool = True,
-                 version: int = VER1, level_hint: float | None = None, out_of_key: bool = False):
+                 version: int = VER1, level_hint: float | None = None, out_of_key: bool = False,
+                 mix: bool = False):
         """level_hint: voiced RMS (dBFS) to start mode3's AutoLevel from (VER3 only).
         out_of_key: with a key in use, a note outside it that is sung on pitch and held
-        (about 60 ms) is kept instead of snapped into the key."""
+        (about 60 ms) is kept instead of snapped into the key.
+        mix: VER3's chain without its tuner after the tuned voice (VER1/VER2) or after the
+        plain voice (VER3 at OFF); a tuning VER3 already is the mix."""
         self._lib = _load()
         # Live: ~11 ms look-ahead. Files: ~21 ms, slightly cleaner (delay is irrelevant).
         self._handle = self._lib.ta_create_ex(float(rate), 1 if live else 0)
@@ -138,8 +148,10 @@ class AutoTune:
             self._lib.ta_set_key(self._handle, key[0], int(key[1]))
         if out_of_key:  # a new tuner starts strict
             self._lib.ta_set_out_of_key(self._handle, 1)
+        if mix:
+            self._lib.ta_set_mix(self._handle, mix_level(level, True))
         # Last: selecting the engine (and ta_reset) clears the hint.
-        if version == VER3 and level_hint is not None:
+        if (version == VER3 or mix) and level_hint is not None:
             self._lib.ta_set_level_hint(self._handle, level_hint)
         self.rate = rate
         self.latency = int(self._lib.ta_latency(self._handle))
@@ -196,6 +208,7 @@ class NativeMonitor:
         self.running = False
         self.exclusive_input = False
         self._out_of_key = False  # what the running engine has; a new one starts strict
+        self._mix = 0
 
     def start(self, input_name: str, output_name: str) -> None:
         self.stop()
@@ -205,7 +218,7 @@ class NativeMonitor:
         for exclusive in (1, 0):
             if self._lib.ta_monitor_start(input_name.encode(), output_name.encode(), exclusive, error, 1024):
                 self.running = True
-                self._out_of_key = False
+                self._out_of_key = self._mix = 0
                 self.exclusive_input = bool(self.info().input_exclusive)
                 return
             failures.append(error.value.decode(errors="replace"))
@@ -219,7 +232,8 @@ class NativeMonitor:
     def set_gain(self, gain: float) -> None:
         self._lib.ta_monitor_set_gain(gain)
 
-    def set_tune(self, level: int, key, version: int = VER1, out_of_key: bool = False) -> None:
+    def set_tune(self, level: int, key, version: int = VER1, out_of_key: bool = False,
+                 mix: bool = False) -> None:
         # Engine, preset and tune go out together: the DLL re-snaps VER1 if they arrive alone.
         # mode3 (VER3) has no preset to send: the tune level picks its ON/MAX chain.
         self._lib.ta_monitor_set_engine(ENGINES[version])
@@ -229,6 +243,9 @@ class NativeMonitor:
         if out_of_key != self._out_of_key:
             self._lib.ta_monitor_set_out_of_key(int(out_of_key))
             self._out_of_key = out_of_key
+        if mix_level(level, mix) != self._mix:
+            self._mix = mix_level(level, mix)
+            self._lib.ta_monitor_set_mix(self._mix)
         tonic, minor = key if key is not None else (-1, False)
         self._lib.ta_monitor_set_tune(level, tonic, int(minor))
 

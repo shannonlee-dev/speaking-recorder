@@ -70,6 +70,15 @@ def _write(path: Path, data: dict) -> None:
             temp_path.unlink(missing_ok=True)
 
 
+def load_mix(path: Path) -> bool:
+    """Song's 믹스 switch (VER3's mixing and reverb on VER1/VER2/SELF); on when missing."""
+    return _read(path).get("mix", True) is not False
+
+
+def save_mix(path: Path, on: bool) -> None:
+    _write(path, {**_read(path), "mix": bool(on)})
+
+
 def save_settings(path: Path, folder: Path) -> None:
     """Save the recording folder, keeping the file's other settings."""
     _write(path, {**_read(path), "save_folder": str(folder)})

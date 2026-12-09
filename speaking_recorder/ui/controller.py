@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .. import tune
-from ..config import ENGLISH, SONG, Mode, load_settings, save_settings
+from ..config import ENGLISH, SONG, Mode, load_mix, load_settings, save_mix, save_settings
 from ..core.devices import microphone_choices, output_choices
 from ..core.monitor import Monitor
 from ..core.recorder import Recorder, RecordingResult
@@ -74,6 +74,9 @@ class RecorderApp:
         self.take_key = None
         self.out_of_key = False  # "키 밖 음 허용": only acts with a chosen key (loose())
         self.take_out_of_key = False
+        # 믹스: VER3's mixing and reverb on VER1/VER2/SELF, heard and on the take; saved.
+        self.mix = mode is SONG and load_mix(self.config)
+        self.take_mix = False
         self.tune_events = queue.Queue()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         actions = {
@@ -92,6 +95,7 @@ class RecorderApp:
                 monitor_volume=self.set_monitor_volume,
                 key_changed=self.key_changed,
                 out_of_key_changed=self.out_of_key_changed,
+                mix_changed=self.mix_changed,
             )
         view = SongView if mode is SONG else RecorderView
         self.view = view(root, self.folder, mode, actions)
@@ -99,6 +103,7 @@ class RecorderApp:
         self.view.library.on_deleted = self.on_recording_deleted
         if mode is SONG:
             self.view.library.audio = audio  # the mixer plays through it
+            self.view.mix.set(self.mix)
         self.view.library.load(self.folder)
         # A view may omit a control; its shortcut then does nothing.
         self.shortcut_buttons = {
@@ -217,6 +222,8 @@ class RecorderApp:
             # Switching output restarts the engine, which would cut a take fed by it.
             self.view.monitor_output.configure(state="readonly" if ready and idle else "disabled")
             self.view.set_key(self.autotune_key, self.autotune_ready and self.state != "tuning")
+            self.view.mix_box.configure(
+                state="normal" if self.autotune_ready and self.state != "tuning" else "disabled")
 
     def mic_changed(self):
         if self.monitor is None:
@@ -288,6 +295,7 @@ class RecorderApp:
         self.view.monitor_status.set(
             (f"{TUNE_NAMES[self.autotune_version]} 듣는 중" if self.autotune_level
              else "내 목소리 듣는 중")
+            + (" + 믹스" if self.mixed(self.autotune_version, self.autotune_level, True) else "")
             + f" · {path}"
             + (f" · 지연 {'최소' if self.monitor.latency_is_minimum else '약'} {latency} ms (추정)"
                if latency else "")
@@ -318,7 +326,7 @@ class RecorderApp:
             if self.autotune_ready:
                 try:
                     self.monitor.set_autotune(tune.OFF, self.autotune_key, tune.VER3,
-                                              self.loose(self.autotune_key))
+                                              self.loose(self.autotune_key), self.mix)
                 except OSError as exc:
                     messagebox.showerror("SELF 시작 실패", str(exc), parent=self.root)
                     return
@@ -327,7 +335,7 @@ class RecorderApp:
             level = (self.autotune_level + 1) % 3 if same and self.autotune_level else tune.ON
             try:
                 self.monitor.set_autotune(level, self.autotune_key, version,
-                                          self.loose(self.autotune_key))
+                                          self.loose(self.autotune_key), self.mix)
             except OSError as exc:
                 messagebox.showerror(f"{TUNE_NAMES[version]} 시작 실패", str(exc),
                                      parent=self.root)
@@ -354,7 +362,7 @@ class RecorderApp:
         self.autotune_level = tune.OFF
         try:
             self.monitor.set_autotune(tune.OFF, self.autotune_key, self.autotune_version,
-                                      self.loose(self.autotune_key))
+                                      self.loose(self.autotune_key), self.mix)
         except OSError:
             pass
 
@@ -364,7 +372,7 @@ class RecorderApp:
         # SELF listens on mode3 at level 0 (dry); it is not an engine of its own.
         version = tune.VER3 if self.autotune_version == SELF else self.autotune_version
         try:
-            self.monitor.set_autotune(self.autotune_level, key, version, self.loose(key))
+            self.monitor.set_autotune(self.autotune_level, key, version, self.loose(key), self.mix)
         except OSError as exc:
             messagebox.showerror("튠 키 변경 실패", str(exc), parent=self.root)
             return
@@ -382,15 +390,44 @@ class RecorderApp:
         previous, self.out_of_key = self.out_of_key, on
         try:
             self.monitor.set_autotune(self.autotune_level, self.autotune_key, version,
-                                      self.loose(self.autotune_key))
+                                      self.loose(self.autotune_key), self.mix)
         except OSError as exc:
             self.out_of_key = previous
             self.view.out_of_key.set(previous)
             messagebox.showerror("튠 모드 변경 실패", str(exc), parent=self.root)
 
-    def begin_tuning(self, path, level, key, version=tune.VER1, out_of_key=False):
+    def mix_changed(self, on: bool):
+        from tkinter import messagebox
+
+        version = tune.VER3 if self.autotune_version == SELF else self.autotune_version
+        previous, self.mix = self.mix, on
+        try:
+            self.monitor.set_autotune(self.autotune_level, self.autotune_key, version,
+                                      self.loose(self.autotune_key), self.mix)
+        except OSError as exc:
+            self.mix = previous
+            self.view.mix.set(previous)
+            messagebox.showerror("믹스 변경 실패", str(exc), parent=self.root)
+            return
+        try:
+            save_mix(self.config, on)
+        except OSError:
+            pass  # still applies this session
+        if self.monitor_on:
+            self.show_monitor_status()
+
+    def mixed(self, version, level, listening) -> bool:
+        """The mix acts on what VER1/VER2 tune and on SELF; a tuning VER3 is mixed already."""
+        if not self.mix:
+            return False
+        return bool(level) and version != tune.VER3 or version == SELF and listening
+
+    def begin_tuning(self, path, level, key, version=tune.VER1, out_of_key=False, mix=False):
         self.state = "tuning"
-        self.tuning_name = TUNE_NAMES[version]
+        if version == SELF:  # the dry voice is VER3 at OFF
+            self.tuning_name, version = "믹스", tune.VER3
+        else:
+            self.tuning_name = TUNE_NAMES[version] + (" + 믹스" if mix else "")
         self.view.status.set(f"{self.tuning_name} 적용 중…")
         self.update_buttons()
         events = self.tune_events
@@ -398,7 +435,7 @@ class RecorderApp:
         def work():
             try:
                 tune.apply_to_take(path, level=level, key=key, version=version,
-                                   out_of_key=out_of_key)
+                                   out_of_key=out_of_key, mix=mix)
                 events.put((path, None))
             except Exception as exc:
                 events.put((path, str(exc)))
@@ -445,6 +482,7 @@ class RecorderApp:
         self.tune_version_take = self.autotune_version
         self.take_key = self.autotune_key
         self.take_out_of_key = self.loose(self.autotune_key)
+        self.take_mix = self.mixed(self.autotune_version, self.autotune_level, self.monitor_on)
         self.view.timer.set("00:00")
         self.view.status.set("마이크 여는 중…")
         self.update_buttons()
@@ -608,10 +646,10 @@ class RecorderApp:
                 and not result.error and not self.close_mode:
             self.show_warning("MR 녹음", f"목소리는 그대로 저장됐어요.\n{result.backing_error}")
         self.update_buttons()
-        if self.tune_take and result.path is not None and not discard \
+        if (self.tune_take or self.take_mix) and result.path is not None and not discard \
                 and not result.error and not self.close_mode:
             self.begin_tuning(result.path, self.tune_take, self.take_key, self.tune_version_take,
-                              self.take_out_of_key)
+                              self.take_out_of_key, self.take_mix)
             return
         if result.error:
             self.close_mode = None

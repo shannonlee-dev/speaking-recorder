@@ -18,7 +18,7 @@ speaking_recorder/
 │   ├── mix.py         믹스(audioop, 32-bit 여유): 목소리를 MR 타임라인에 배치, 재생(Player), 파형, 내보내기
 │   └── monitor.py     라이브 듣기: DLL 엔진 우선, 실패하면 PortAudio duplex 스트림
 ├── tune/              튠과 MR 녹음: ta_autotune.dll 바인딩
-│   ├── native.py      DLL 로드(C ABI v10), AutoTune(스트림 하나), NativeMonitor, NativeCaptureAudio, LoopbackCapture
+│   ├── native.py      DLL 로드(C ABI v11), AutoTune(스트림 하나), NativeMonitor, NativeCaptureAudio, LoopbackCapture
 │   ├── render.py      테이크 오프라인 튠(tune_file, apply_to_take), mode3 레벨 힌트와 잔향 꼬리
 │   ├── notes.py       음 이름, 음정 설명, 비트 키 스케일
 │   └── ta_autotune.dll
@@ -68,7 +68,7 @@ assets/ licenses/      아이콘, 외부 라이선스 원문
 
 ## 네이티브 DLL
 
-`tune/ta_autotune.dll`은 같은 저자의 별도 프로젝트 trap-autotune(MIT)에서 빌드한다. 엔진: 0 = 하드튠(VER1), 1 = Classic(VER2), 2 = mode3 보컬 체인(VER3). v9에 MR 캡처(`ta_loopback_*`), v10에 키 밖 음 허용(`ta_set_out_of_key`, `ta_monitor_set_out_of_key`)과 탭 시각(`ta_monitor_tap_start_time`, `ta_monitor_tap_filled`)이 추가됐다.
+`tune/ta_autotune.dll`은 같은 저자의 별도 프로젝트 trap-autotune(MIT)에서 빌드한다. 엔진: 0 = 하드튠(VER1), 1 = Classic(VER2), 2 = mode3 보컬 체인(VER3). v9에 MR 캡처(`ta_loopback_*`), v10에 키 밖 음 허용(`ta_set_out_of_key`, `ta_monitor_set_out_of_key`)과 탭 시각(`ta_monitor_tap_start_time`, `ta_monitor_tap_filled`), v11에 믹스(`ta_set_mix`, `ta_monitor_set_mix`: 튠 단계를 뺀 mode3 체인을 VER1/VER2의 튠 뒤나 SELF의 생목소리 뒤에 붙임, +51 프레임)가 추가됐다. 믹스 스위치는 `song-settings.json`의 `mix`에 저장된다.
 정적 CRT, x64, 런타임 의존성이 없다. VER2 프리셋은 `tune/native.py`의 `PRESETS`에 있어 DLL을 다시 빌드하지 않고 조정할 수 있다.
 
 ```bash

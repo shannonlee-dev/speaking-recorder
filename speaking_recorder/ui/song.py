@@ -137,6 +137,15 @@ class SongView:
             self.listen_buttons[version] = button
         self.autotune_version = 1
         self.autotune_level = 0
+        # 믹스: VER3's mixing and reverb on VER1, VER2 and SELF too (VER3 has it built in).
+        self.mix = tk.BooleanVar(value=True)
+        self.mix_box = tk.Checkbutton(
+            bar, text="믹스  ·  VER1 · VER2 · SELF에도 VER3의 컴프 · EQ · 리버브", variable=self.mix,
+            bg=PANEL, fg=MUTED, activebackground=PANEL, activeforeground=IVORY, selectcolor=RAISED,
+            disabledforeground=FAINT, font=self.fonts["small"], bd=0, highlightthickness=0,
+            cursor="hand2", anchor="w", command=lambda: actions["mix_changed"](self.mix.get()),
+        )
+        self.mix_box.pack(fill="x", pady=(8, 0))
         # Beat key for the tuner: automatic, or the key/scale of the beat.
         keys = tk.Frame(bar, bg=PANEL)
         keys.pack(fill="x", pady=(10, 0))
