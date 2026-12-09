@@ -306,5 +306,115 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(blocked.read_bytes(), b"do not overwrite")
 
 
+
+class FakeBacking:
+    """tune.LoopbackCapture's shape: the MR other apps play, 48 kHz stereo int16."""
+
+    RATE = 48000
+    CHANNELS = 2
+
+    def __init__(self, chunks=None, start_error=None, dies=False):
+        self.chunks = list(chunks if chunks is not None else [struct.pack("<4h", 500, -500, 700, -700)] * 4)
+        self.start_error = start_error
+        self.dies = dies
+        self.start_time = 0.0
+        self.started = self.stopped = False
+
+    def start(self):
+        if self.start_error:
+            raise OSError(self.start_error)
+        self.started = True
+        self.start_time = time.perf_counter() - 0.25  # its first frame is 250 ms old
+
+    def read(self):
+        return self.chunks.pop(0) if self.chunks else b""
+
+    def alive(self):
+        return not self.dies
+
+    def stop(self):
+        self.stopped = True
+
+
+class BackingTrackTests(unittest.TestCase):
+    wait_event = RecorderTests.wait_event
+    finish = RecorderTests.finish
+
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def record(self, backing, audio=None, seconds=0.15):
+        recorder = Recorder(audio or FakeAudio())
+        recorder.start(self.root, 0, backing)
+        started = self.wait_event(recorder, "started")
+        time.sleep(seconds)  # the worker pulls the MR every 50 ms
+        return started, self.finish(recorder)
+
+    def test_mr_is_saved_beside_the_take_with_where_the_voice_starts(self):
+        from speaking_recorder.core.takes import backing_track, read_mix_record
+
+        backing = FakeBacking()
+        started, result = self.record(backing)
+        self.assertTrue(started["backing"])
+        self.assertEqual(result.error, "")
+        self.assertEqual(result.backing, backing_track(result.path))
+        self.assertTrue(backing.stopped)
+        with wave.open(str(result.backing), "rb") as audio:
+            self.assertEqual((audio.getnchannels(), audio.getframerate(), audio.getnframes()), (2, 48000, 8))
+            self.assertEqual(audio.readframes(1), struct.pack("<2h", 500, -500))
+        start = read_mix_record(result.path)["voice_start_ms"]
+        self.assertGreater(start, 200)
+        self.assertLess(start, 2000)
+
+    def test_silent_mr_is_not_kept(self):
+        _, result = self.record(FakeBacking(chunks=[b"\0" * 16] * 3))
+        self.assertIsNone(result.backing)
+        self.assertEqual(result.backing_error, "")
+        self.assertFalse(any(self.root.rglob(".mr/*")))
+
+    def test_mr_that_cannot_start_leaves_the_voice_recording_alone(self):
+        started, result = self.record(FakeBacking(start_error="loopback unsupported"))
+        self.assertFalse(started["backing"])
+        self.assertEqual(result.error, "")
+        self.assertTrue(result.playable)
+        self.assertIsNone(result.backing)
+        self.assertIn("loopback unsupported", result.backing_error)
+        self.assertFalse(any(self.root.rglob(".mr/*")))
+
+    def test_mr_that_stops_midway_keeps_what_it_had(self):
+        backing = FakeBacking(dies=True)
+        del backing.chunks[1:]
+        _, result = self.record(backing, seconds=0.6)
+        self.assertIsNotNone(result.backing)
+        self.assertIn("멈췄", result.backing_error)
+
+    def test_lost_mr_frames_are_reported(self):
+        backing = FakeBacking()
+        backing.dropped = lambda: 4800
+        _, result = self.record(backing)
+        self.assertIsNotNone(result.backing)
+        self.assertIn("싱크", result.backing_error)
+
+    def test_take_without_voice_leaves_no_mr(self):
+        _, result = self.record(FakeBacking(), FakeAudio(chunks=[], tail=b""))
+        self.assertIsNone(result.path)
+        self.assertIsNone(result.backing)
+        self.assertFalse(any(self.root.rglob(".mr/*")))
+
+    def test_stereo_sink_keeps_whole_frames(self):
+        path = self.root / "stereo.wav"
+        with path.open("x+b") as file:
+            sink = WaveSink(file, 48000, channels=2)
+            with self.assertRaises(ValueError):
+                sink.write(b"\0\0")  # half a stereo frame
+            sink.write(b"\1\0\2\0")
+            self.assertEqual(sink.frames, 1)
+            sink.close()
+        with wave.open(str(path), "rb") as audio:
+            self.assertEqual((audio.getnchannels(), audio.getnframes()), (2, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

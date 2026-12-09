@@ -21,7 +21,7 @@ class BlockDesktopImports(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, BlockDesktopImports())
 from speaking_recorder import config, tune
-from speaking_recorder.core import devices, monitor, recorder, takes, wav
+from speaking_recorder.core import devices, mix, monitor, recorder, takes, wav
 """
         result = subprocess.run(
             [sys.executable, "-c", code],

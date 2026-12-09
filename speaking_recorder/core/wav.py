@@ -29,29 +29,31 @@ def reserve_recording(folder: Path, started_at: datetime) -> tuple[Path, BinaryI
 class WaveSink:
     """Stream PCM to disk; retain complete blocks if a later write fails."""
 
-    def __init__(self, file: BinaryIO, rate: int):
+    def __init__(self, file: BinaryIO, rate: int, channels: int = 1):
         self.file = file
         self.rate = rate
+        self.channels = channels
         self.frames = 0
         self.failed = False
         self.wav = wave.open(file, "wb")
-        self.wav.setnchannels(1)
+        self.wav.setnchannels(channels)
         self.wav.setsampwidth(2)
         self.wav.setframerate(rate)
         self.wav.writeframes(b"")
         self.file.flush()
 
     def write(self, data: bytes) -> None:
-        if len(data) % 2:
+        frame_bytes = 2 * self.channels
+        if len(data) % frame_bytes:
             raise ValueError("잘못된 PCM16 오디오 데이터입니다.")
-        if self.frames * 2 + len(data) > MAX_PCM_BYTES:
+        if self.frames * frame_bytes + len(data) > MAX_PCM_BYTES:
             raise OSError("WAV 최대 크기에 도달하여 녹음을 종료합니다.")
         try:
             self.wav.writeframesraw(data)
         except Exception:
             self.failed = True
             raise
-        self.frames += len(data) // 2
+        self.frames += len(data) // frame_bytes
 
     def checkpoint(self) -> None:
         self.wav.writeframes(b"")  # 강제 종료 시 복구 가능한 길이를 헤더에 반영한다.
@@ -64,7 +66,8 @@ class WaveSink:
             finally:
                 if self.failed:
                     # 부분 기록된 블록은 제외하고 성공한 블록까지만 헤더와 크기를 복원한다.
-                    size = self.frames * 2
+                    block = 2 * self.channels
+                    size = self.frames * block
                     self.file.seek(0)
                     self.file.write(
                         struct.pack(
@@ -75,10 +78,10 @@ class WaveSink:
                             b"fmt ",
                             16,
                             1,
-                            1,
+                            self.channels,
                             self.rate,
-                            self.rate * 2,
-                            2,
+                            self.rate * block,
+                            block,
                             16,
                             b"data",
                             size,

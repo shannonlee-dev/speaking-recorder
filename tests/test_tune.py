@@ -137,13 +137,14 @@ class TakeRecordTests(unittest.TestCase):
 
 class _OldLib:
     """Stand-in for an older ta_autotune.dll: version 5 lacks engine selection, version 6
-    lacks the mode3 level calls."""
+    lacks the mode3 level calls, version 7 the gate, version 8 the MR capture."""
 
     MISSING = {
         5: ("ta_set_engine", "ta_set_classic", "ta_monitor_set_engine", "ta_monitor_set_classic",
             "ta_set_level", "ta_set_level_hint"),
         6: ("ta_set_level", "ta_set_level_hint", "ta_set_gate", "ta_set_gate_floor_hint", "ta_monitor_set_gate"),
         7: ("ta_set_gate", "ta_set_gate_floor_hint", "ta_monitor_set_gate"),
+        8: ("ta_loopback_start", "ta_loopback_start_time", "ta_loopback_read", "ta_loopback_dropped"),
     }
 
     def __init__(self, version=5):
@@ -170,7 +171,7 @@ class OldDllTests(unittest.TestCase):
         """A DLL without the new symbols makes song mode fall back instead of raising."""
         from unittest.mock import patch
 
-        for version in (5, 6, 7):
+        for version in (5, 6, 7, 8):
             with self.subTest(version=version), patch.object(native, "_lib", None), \
                     patch.object(native.sys, "platform", "win32"), \
                     patch.object(native.ctypes, "CDLL", return_value=_OldLib(version)):
@@ -305,9 +306,28 @@ class AutoTuneTests(unittest.TestCase):
         self.assertEqual(len(tuner.process(bytes(960))), 960)
         tuner.close()
 
-    def test_dll_is_version_8(self):
-        self.assertEqual(native._load().ta_version(), 8)
+    def test_dll_is_version_9(self):
+        self.assertEqual(native._load().ta_version(), 9)
         self.assertEqual(tune.AutoTune(RATE, version=tune.VER3).latency, 59)
+
+    def test_mr_capture_keeps_the_perf_counter_timeline(self):
+        """Silence fills the capture while nothing plays (this test plays nothing)."""
+        import time
+
+        capture = tune.LoopbackCapture()
+        before = time.perf_counter()
+        capture.start()
+        self.assertTrue(capture.alive())
+        self.assertAlmostEqual(capture.start_time, before, delta=0.5)
+        time.sleep(0.5)
+        capture.stop()
+        self.assertFalse(capture.alive())
+        data = b""
+        while chunk := capture.read():
+            data += chunk
+        frames = len(data) // 4
+        self.assertGreater(frames, 0.3 * RATE)
+        self.assertLess(frames, 0.7 * RATE)
 
     def test_renders_match_v7(self):
         """Every version renders byte-identical to the version-7 DLL (the v8 gate stays off)."""

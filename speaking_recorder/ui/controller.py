@@ -13,6 +13,7 @@ from ..config import ENGLISH, SONG, Mode, load_settings, save_settings
 from ..core.devices import microphone_choices, output_choices
 from ..core.monitor import Monitor
 from ..core.recorder import Recorder, RecordingResult
+from ..core.takes import companions
 from ..windows import (
     desktop_folder,
     microphone_access_issue,
@@ -54,14 +55,15 @@ class RecorderApp:
         self.devices = []
         self.outputs = []
         self.monitor = None
+        # The DLL's monitor and MR capture need the real sound card, not a test double.
+        self.native_audio = (mode is SONG and getattr(audio, "__name__", "") == "sounddevice"
+                             and tune.available())
         if mode is SONG:
-            # The low-latency C++ monitor needs the real sound card, not a test double.
-            native = None
-            if getattr(audio, "__name__", "") == "sounddevice" and tune.available():
-                native = tune.NativeMonitor()
-            self.monitor = Monitor(audio, native)
+            self.monitor = Monitor(audio, tune.NativeMonitor() if self.native_audio else None)
         self.recording_via_monitor = False
         self.monitor_on = False
+        self.loopback_ok = True  # MR capture worked or was not tried yet this session
+        self.backing_offered = False
         # Song mode: pitch correction for live monitoring and for the saved take.
         self.autotune_ready = mode is SONG and tune.available()
         self.autotune_version = tune.VER1  # the one version shown ON/MAX (or last chosen)
@@ -92,6 +94,8 @@ class RecorderApp:
         self.view = view(root, self.folder, mode, actions)
         self.view.mic.bind("<<ComboboxSelected>>", lambda event: self.mic_changed())
         self.view.library.on_deleted = self.on_recording_deleted
+        if mode is SONG:
+            self.view.library.audio = audio  # the mixer plays through it
         self.view.library.load(self.folder)
         # A view may omit a control; its shortcut then does nothing.
         self.shortcut_buttons = {
@@ -402,7 +406,12 @@ class RecorderApp:
             tap = self.monitor.capture_audio(self.audio) if self.monitor and self.monitor_on else None
             self.recorder.audio = tap or self.audio
             self.recording_via_monitor = tap is not None
-            self.recorder.start(self.folder, self.devices[self.view.mic.current()][0])
+            # Song takes also record the MR that other apps (a browser) play meanwhile.
+            backing = None
+            if self.native_audio and self.loopback_ok:
+                backing = tune.LoopbackCapture()
+            self.backing_offered = backing is not None
+            self.recorder.start(self.folder, self.devices[self.view.mic.current()][0], backing)
         except Exception as exc:
             messagebox.showerror("녹음 시작 실패", str(exc), parent=self.root)
             return
@@ -484,6 +493,10 @@ class RecorderApp:
                 self.started = data["started"]
                 rate = data["rate"]
                 suffix = " · 호환 레이트 사용" if rate != 48000 else ""
+                if data.get("backing"):
+                    suffix += " · MR 함께 녹음"
+                elif self.backing_offered:
+                    self.loopback_ok = False  # unsupported here: don't retry (and wait) every take
                 self.view.format_text.set(f"WAV · PCM 16-bit · Mono · {rate:,} Hz{suffix}")
                 if self.state == "starting":
                     self.state = "recording"
@@ -545,6 +558,8 @@ class RecorderApp:
         discard = self.close_mode == "discard" and not result.error
         if discard and result.path is not None:
             try:
+                for extra in companions(result.path):  # the MR and its record
+                    extra.unlink()
                 result.path.unlink()
             except OSError as exc:
                 self.close_mode = None
@@ -554,11 +569,19 @@ class RecorderApp:
             self.playable = result.playable
             self.view.file_text.set(f"최근 파일: {result.path.name}")
             self.view.path_text.set(str(result.path))
+        saved = "저장 완료"
+        if result.backing is not None:
+            saved += " · MR 포함"
+        elif result.backing_error:
+            saved += " · MR 없음"
         self.view.status.set(
             "오류 · 보존 파일 확인"
             if result.error
-            else ("저장 완료" if result.path else "대기 · 녹음 데이터 없음")
+            else (saved if result.path else "대기 · 녹음 데이터 없음")
         )
+        if result.backing_error and result.path is not None and not discard \
+                and not result.error and not self.close_mode:
+            self.show_warning("MR 녹음", f"목소리는 그대로 저장됐어요.\n{result.backing_error}")
         self.update_buttons()
         if self.tune_take and result.path is not None and not discard \
                 and not result.error and not self.close_mode:
@@ -584,6 +607,8 @@ class RecorderApp:
             self.view.library.refresh()
 
     def shutdown(self):
+        if getattr(self.view.library, "mixer", None) is not None:
+            self.view.library.close_mixer()
         if self.monitor is not None:
             self.monitor.stop()
         self.stop_playback()

@@ -1,8 +1,9 @@
-"""ctypes binding of ta_autotune.dll (trap-autotune, C ABI version 8).
+"""ctypes binding of ta_autotune.dll (trap-autotune, C ABI version 9).
 
-The DLL holds every tune engine and the low-latency WASAPI monitor. AutoTune tunes one
-stream (live fallback or a saved take); NativeMonitor runs the whole live path in the
-DLL's audio thread; NativeCaptureAudio lets the recorder take the monitor's samples.
+The DLL holds every tune engine, the low-latency WASAPI monitor and the backing-track
+capture. AutoTune tunes one stream (live fallback or a saved take); NativeMonitor runs the
+whole live path in the DLL's audio thread; NativeCaptureAudio lets the recorder take the
+monitor's samples; LoopbackCapture records what the other apps play (the MR).
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ PRESETS = {
     (VER2, ON): dict(retune_ms=35.0, humanize=30.0, flex=30.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
     (VER2, MAX): dict(retune_ms=20.0, humanize=20.0, flex=20.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
 }
-DLL_VERSION = 8
+DLL_VERSION = 9
 
 
 _lib = None  # the loaded DLL, once
@@ -63,13 +64,17 @@ def _load():
         _bind(lib)
         lib.ta_set_level.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         lib.ta_set_level_hint.argtypes = [ctypes.c_void_p, ctypes.c_float]
+        lib.ta_loopback_start.argtypes = [ctypes.c_char_p, ctypes.c_int32]
+        lib.ta_loopback_start_time.restype = ctypes.c_double
+        lib.ta_loopback_read.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+        lib.ta_loopback_dropped.restype = ctypes.c_uint64
         _lib = lib
     return _lib
 
 
 def _bind(lib) -> None:
-    """Declare the C signatures every version-6+ DLL has (the version-7 and -8 additions
-    are in _load). Tests also bind the version-6 and -7 baseline DLLs with it."""
+    """Declare the C signatures every version-6+ DLL has (the later additions are in
+    _load). Tests also bind the version-6 and -7 baseline DLLs with it."""
     lib.ta_create.argtypes = [ctypes.c_double]
     lib.ta_create.restype = ctypes.c_void_p
     lib.ta_destroy.argtypes = [ctypes.c_void_p]
@@ -308,3 +313,41 @@ class _TapStream:
     def close(self):
         pass
 
+
+
+class LoopbackCapture:
+    """What every other app plays (the MR in a browser), from the DLL's process loopback.
+
+    This app's own sound is left out, so the live monitor never leaks into it. 48 kHz
+    stereo int16; frame k is ``start_time + k / RATE`` on time.perf_counter's clock, and
+    stretches in which nothing plays come as silence. One capture at a time.
+    """
+
+    RATE = 48000
+    CHANNELS = 2
+
+    def __init__(self):
+        self._lib = _load()
+        self.start_time = 0.0
+
+    def start(self) -> None:
+        error = ctypes.create_string_buffer(512)
+        if not self._lib.ta_loopback_start(error, 512):
+            raise OSError(error.value.decode(errors="replace") or "MR 녹음을 시작할 수 없습니다.")
+        self.start_time = float(self._lib.ta_loopback_start_time())
+
+    def read(self, max_frames: int = 9600) -> bytes:
+        """Captured frames not read yet (also after stop), interleaved stereo int16."""
+        buffer = (ctypes.c_int16 * (max_frames * self.CHANNELS))()
+        frames = self._lib.ta_loopback_read(buffer, max_frames)
+        return bytes(buffer)[: frames * 2 * self.CHANNELS]
+
+    def alive(self) -> bool:
+        return bool(self._lib.ta_loopback_running())
+
+    def dropped(self) -> int:
+        """Frames lost because nobody read them for 10 s."""
+        return int(self._lib.ta_loopback_dropped())
+
+    def stop(self) -> None:
+        self._lib.ta_loopback_stop()

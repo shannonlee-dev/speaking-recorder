@@ -19,7 +19,9 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # sounddevice imports NumPy only if present; the app does not use it (it would double
+    # the EXE and its start-up time).
+    excludes=['numpy'],
     noarchive=False,
     optimize=0,
 )

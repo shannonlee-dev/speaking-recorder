@@ -12,12 +12,13 @@ speaking_recorder/
 ├── windows.py         Known Folder, 마이크 권한, DPI, 재생·볼륨, 탐색기, 휴지통
 ├── core/              GUI·Windows·드라이버 import 금지 (tests/test_architecture.py)
 │   ├── devices.py     마이크 목록, 모니터 입력(같은 마이크의 WASAPI 쌍)·출력 후보
-│   ├── recorder.py    Recorder: 작업 스레드 하나가 스트림과 WAV를 소유, 이벤트 큐로 보고
+│   ├── recorder.py    Recorder: 작업 스레드 하나가 스트림과 WAV(+ MR)를 소유, 이벤트 큐로 보고
 │   ├── wav.py         파일명 예약(배타적 생성), PCM 기록, 실패 시 성공한 블록까지 복원
-│   ├── takes.py       테이크 목록, .raw 원본 위치와 처리 기록(take_processing)
+│   ├── takes.py       테이크 목록, 숨김 .raw(원본·처리 기록)와 .mr(MR·믹스 기록) 위치
+│   ├── mix.py         믹스(audioop, 32-bit 여유): 목소리를 MR 타임라인에 배치, 재생(Player), 파형, 내보내기
 │   └── monitor.py     라이브 듣기: DLL 엔진 우선, 실패하면 PortAudio duplex 스트림
-├── tune/              튠: ta_autotune.dll 바인딩
-│   ├── native.py      DLL 로드(C ABI v8), AutoTune(스트림 하나), NativeMonitor, NativeCaptureAudio
+├── tune/              튠과 MR 녹음: ta_autotune.dll 바인딩
+│   ├── native.py      DLL 로드(C ABI v9), AutoTune(스트림 하나), NativeMonitor, NativeCaptureAudio, LoopbackCapture
 │   ├── render.py      테이크 오프라인 튠(tune_file, apply_to_take), mode3 레벨 힌트와 잔향 꼬리
 │   ├── notes.py       음 이름, 음정 설명, 비트 키 스케일
 │   └── ta_autotune.dll
@@ -28,13 +29,14 @@ speaking_recorder/
     ├── english.py     English 화면(RecorderView)
     ├── library.py     English 라이브러리(LibraryView)
     ├── song.py        Song 스테이지(SongView): 레코드 원, 튠 버튼, 피치 화면
-    └── song_takes.py  Song 테이크 목록(SongTakes)
+    ├── song_takes.py  Song 테이크 목록(SongTakes): 탭하면 재생, MR이 있으면 믹스 창
+    └── mixer.py       믹스 창(MixerWindow): 트랙별 볼륨·M·S·파형, 싱크, 내보내기
 tests/                 모듈별 테스트(test_<모듈>.py), Windows에서 실행
 scripts/               배포 ZIP 검증, 바로가기·폴더 아이콘 설치
 assets/ licenses/      아이콘, 외부 라이선스 원문
 ```
 
-의존 방향: `ui → tune, core, config, windows`, `tune → core.takes`, `core.monitor → tune`(함수 안에서 늦게 import).
+의존 방향: `ui → tune, core, config, windows`, `tune → core.takes`, `core.monitor → tune`(함수 안에서 늦게 import). 코어는 MR 소스를 덕 타이핑으로 받으므로 `tune`을 import하지 않는다.
 공용 `utils.py`나 거대한 상수 파일을 만들지 않는다. 상수는 그것을 쓰는 모듈에 둔다.
 
 ## 규칙
@@ -51,6 +53,13 @@ assets/ licenses/      아이콘, 외부 라이선스 원문
 - 엔진을 못 쓰면 PortAudio 경로로 바뀐다. 이 경로는 녹음과 별도 스트림이고 마이크를 독점하지 않는다.
 - 튠 버튼은 한 번에 하나만 켜진다. ON/MAX가 듣기를 켜고, 엔진이 스스로 멈추면 버튼은 OFF로 돌아간다. SELF는 별도 엔진이 아니라 mode3(VER3) 레벨 0이며 UI 상수 `song.SELF = 0`이다.
 
+**MR(Song)**
+- 녹음을 시작하면 `tune.LoopbackCapture`가 DLL의 process loopback으로 이 프로세스 트리를 뺀 PC 소리를 48 kHz 스테레오로 받는다. 그래서 모니터(같은 프로세스) 소리는 MR에 들어가지 않는다.
+- 녹음 작업 스레드가 MR도 소유한다. 마이크보다 먼저 시작하고 50 ms마다 읽어 `.mr/<이름>.wav`에 쓰고, 마이크와 함께 멈춘다. MR 실패는 테이크를 실패시키지 않는다(`RecordingResult.backing_error`). 디지털 무음 MR은 지운다.
+- 정렬: DLL 캡처의 프레임 k는 `start_time + k/48000`(QPC, `time.perf_counter`와 같은 시계)이고 재생이 없는 구간은 무음으로 채운다. 녹음기는 첫 마이크 블록의 시각으로 목소리 시작을 구해 `.mr/<이름>.json`에 `voice_start_ms`로 남긴다. 믹스는 여기서 `LATENCY_MS`(헤드폰 출력·마이크 입력 지연 추정)를 빼고 사용자의 싱크를 더해 목소리를 놓는다. 마이크와 헤드폰이 같은 인터페이스 시계라 드리프트 보정은 하지 않는다.
+- 믹스 계산은 표준 라이브러리 `audioop`(C 루프)로 한다. NumPy는 단일 EXE 크기와 시작 시간을 두 배로 늘려 쓰지 않는다(spec에서 제외). Python 3.13부터는 `audioop-lts`가 같은 모듈을 제공한다.
+- 믹스 설정(볼륨·뮤트·싱크)은 같은 JSON에 저장된다. 솔로는 저장하지 않는다. 원본 WAV는 바꾸지 않는다. 튠은 목소리 파일만 바꾸므로 MR과의 정렬이 유지된다.
+
 **튠한 테이크**
 - 녹음은 항상 원본을 저장한다. 녹음을 시작할 때 튠이 켜져 있었으면, 저장 뒤 별도 스레드가 `tune.apply_to_take`로 임시 파일에 렌더하고 검증한 다음 원본을 `.raw/`로 옮기고 교체한다. 실패하면 원본이 남는다.
 - 처리 기록은 `.raw/<이름>.json`(`{"tune": true}`)이다. 기록 없는 옛 원본은 튠으로, 제거된 노이즈 게이트가 남긴 `{"tune": false, "gate": true}`는 `게이트` 배지로 읽는다.
@@ -59,7 +68,7 @@ assets/ licenses/      아이콘, 외부 라이선스 원문
 
 ## 네이티브 DLL
 
-`tune/ta_autotune.dll`은 같은 저자의 별도 프로젝트 trap-autotune(MIT)에서 빌드한다. 엔진: 0 = 하드튠(VER1), 1 = Classic(VER2), 2 = mode3 보컬 체인(VER3).
+`tune/ta_autotune.dll`은 같은 저자의 별도 프로젝트 trap-autotune(MIT)에서 빌드한다. 엔진: 0 = 하드튠(VER1), 1 = Classic(VER2), 2 = mode3 보컬 체인(VER3). v9에 MR 캡처(`ta_loopback_*`)가 추가됐다.
 정적 CRT, x64, 런타임 의존성이 없다. VER2 프리셋은 `tune/native.py`의 `PRESETS`에 있어 DLL을 다시 빌드하지 않고 조정할 수 있다.
 
 ```bash

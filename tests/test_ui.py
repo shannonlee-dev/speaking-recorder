@@ -1115,5 +1115,125 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
 
+    def mr_take(self, song):
+        from test_mix import make_take
+
+        take = make_take(song.folder)
+        takes = song.view.library
+        takes.refresh()
+        self.wait_for(lambda: takes.records)
+        return take, takes
+
+    def test_take_with_mr_opens_the_mixer_and_keeps_its_settings(self):
+        from test_mix import FakeOutput
+
+        from speaking_recorder.core.takes import read_mix_record
+
+        song = self.song_app()
+        take, takes = self.mr_take(song)
+        self.assertIs(takes.audio, song.audio)
+        takes.audio = FakeOutput()
+        row = takes.rows.winfo_children()[0]
+        labels = " ".join(w.cget("text") for w in row.winfo_children()[1].winfo_children())
+        self.assertIn("MR", labels)
+        with patch("speaking_recorder.ui.song_takes.play_file") as play:
+            row.event_generate("<ButtonRelease-1>")
+            self.root.update()
+        play.assert_not_called()
+        mixer = takes.mixer
+        self.assertIsNotNone(mixer)
+        self.assertTrue(mixer.window.title().startswith("믹스"))
+        self.wait_for(lambda: mixer.volume_texts["voice"].cget("text") == "100%")
+        mixer.volume_scales["mr"].set(40)
+        mixer.mute_buttons["voice"].invoke()
+        mixer.solo_buttons["mr"].invoke()
+        mixer.sync_scale.set(-25)
+        self.root.update()
+        self.assertEqual(mixer.mix.settings.gains(), (0.0, 0.4))
+        self.assertEqual(mixer.sync_text.cget("text"), "-25 ms")
+        mixer.play_button.invoke()  # the fake stream plays to the end at once
+        self.assertGreater(len(takes.audio.blocks), 0)
+        self.wait_for(lambda: mixer.play_button.cget("text") == "▶")
+        mixer.close()
+        self.assertIsNone(takes.mixer)
+        record = read_mix_record(take)
+        self.assertEqual((record["mr"], record["voice_mute"], record["sync_ms"]), (0.4, True, -25.0))
+        self.assertNotIn("mr_solo", record)
+        song.shutdown()
+
+    def test_mixer_exports_a_mix_that_joins_the_takes(self):
+        from test_mix import FakeOutput
+
+        song = self.song_app()
+        take, takes = self.mr_take(song)
+        takes.audio = FakeOutput()
+        takes.open_mixer(take)
+        mixer = takes.mixer
+        destination = take.parent / "take_mix.wav"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(take)):
+            mixer.export()  # never over the take itself
+        self.assertTrue(self.errors)
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(destination)):
+            mixer.export()
+        self.assertTrue(destination.exists())
+        self.assertIn("take_mix.wav", mixer.status.cget("text"))
+        self.wait_for(lambda: len(takes.records) == 2)
+        song.shutdown()
+
+    def test_deleting_a_take_recycles_its_mr_too(self):
+        from speaking_recorder.core.takes import backing_track, mix_record
+
+        song = self.song_app()
+        take, takes = self.mr_take(song)
+        with patch("tkinter.messagebox.askyesno", return_value=True), \
+                patch("speaking_recorder.ui.song_takes.recycle_file") as recycle:
+            takes.delete(take)
+        recycled = [call.args[0] for call in recycle.call_args_list]
+        self.assertEqual(recycled, [take, backing_track(take), mix_record(take)])
+        song.shutdown()
+
+    def test_unsupported_mr_capture_is_not_retried_every_take(self):
+        from test_recorder import FakeBacking
+
+        song = self.song_app()
+        song.native_audio = True
+        made = []
+
+        def capture():
+            made.append(FakeBacking(start_error="process loopback unsupported"))
+            return made[-1]
+
+        with patch.object(ui_app.tune, "LoopbackCapture", side_effect=capture):
+            for _ in range(2):
+                song.start()
+                self.wait_for(lambda: song.state == "recording")
+                song.stop()
+                self.wait_for(lambda: song.state == "idle")
+        self.assertEqual(len(made), 1)
+        self.assertFalse(song.loopback_ok)
+        song.shutdown()
+
+    def test_take_without_mr_still_plays_on_tap(self):
+        song = self.song_app()
+        day = song.folder / "2026-12-09"
+        day.mkdir(parents=True)
+        import wave
+
+        with wave.open(str(day / "take.wav"), "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(48000)
+            audio.writeframes(b"\0\0" * 4800)
+        takes = song.view.library
+        takes.refresh()
+        self.wait_for(lambda: takes.records)
+        with patch("speaking_recorder.ui.song_takes.play_file") as play:
+            takes.rows.winfo_children()[0].event_generate("<ButtonRelease-1>")
+            self.root.update()
+        play.assert_called_once()
+        self.assertIsNone(takes.mixer)
+        song.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,8 @@
-"""Record microphone audio on one worker and report lifecycle events."""
+"""Record microphone audio on one worker and report lifecycle events.
+
+A Song take may also record the backing track (MR) that other apps play: the same worker
+writes it beside the take, on the same clock (see core/takes.py for where it goes).
+"""
 
 from __future__ import annotations
 
@@ -11,7 +15,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from .takes import backing_track, write_mix_record
 from .wav import WaveSink, reserve_recording
+
+# An MR whose loudest sample is at most this is digital silence: nothing was playing.
+SILENT_PEAK = 2
 
 
 @dataclass(frozen=True)
@@ -21,6 +29,100 @@ class RecordingResult:
     rate: int
     error: str
     playable: bool
+    backing: Path | None = None  # the MR recorded with the take, if any
+    backing_error: str = ""  # why the MR was not recorded; the take itself is fine
+
+
+class _Backing:
+    """The MR side of one take. Its failures never stop the voice recording.
+
+    ``source`` is shaped like tune.LoopbackCapture: start(), read() -> interleaved int16
+    bytes, alive(), stop(), and RATE, CHANNELS, start_time (time.perf_counter seconds of its
+    first frame).
+    """
+
+    def __init__(self, source, take: Path):
+        self.source = source
+        self.take = take
+        self.path = backing_track(take)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.file = self.path.open("wb")
+        self.sink = None
+        self.peak = 0
+        self.error = ""
+        self.running = False
+        self.checkpoint_at = time.monotonic()
+        try:
+            self.sink = WaveSink(self.file, source.RATE, source.CHANNELS)
+            source.start()
+        except Exception:
+            try:
+                if self.sink is not None:
+                    self.sink.close()  # closes the file too
+                else:
+                    self.file.close()
+            except Exception:
+                pass
+            self.path.unlink(missing_ok=True)
+            raise
+        self.running = True
+
+    def _write(self, data: bytes) -> None:
+        self.sink.write(data)
+        samples = array("h")
+        samples.frombytes(data)
+        self.peak = max(self.peak, max(samples), -min(samples))
+
+    def pull(self) -> None:
+        if not self.running:
+            return
+        try:
+            data = self.source.read()
+            if data:
+                self._write(data)
+                if time.monotonic() - self.checkpoint_at >= 1:
+                    self.sink.checkpoint()
+                    self.checkpoint_at = time.monotonic()
+            elif not self.source.alive():
+                self.error = "MR 녹음이 중간에 멈췄습니다. 그때까지의 MR만 저장됩니다."
+                self.running = False
+        except Exception as exc:
+            self.error = f"MR 저장 실패: {exc}"
+            self.running = False
+            self.stop()
+
+    def stop(self) -> None:
+        try:
+            self.source.stop()
+        except Exception as exc:
+            self.error = self.error or f"MR 녹음 종료 오류: {exc}"
+
+    def finish(self, take: Path | None, first_sample: float | None) -> Path | None:
+        """Write what is left and keep the MR only beside a saved take, when it has sound."""
+        try:
+            while self.running and (data := self.source.read()):
+                self._write(data)
+        except Exception as exc:
+            self.error = f"MR 저장 실패: {exc}"
+        if not self.error and getattr(self.source, "dropped", lambda: 0)():
+            self.error = "MR 일부가 저장되지 못해 뒷부분의 싱크가 어긋날 수 있습니다."
+        try:
+            self.sink.close()
+        except Exception as exc:
+            self.error = self.error or f"MR 파일 마무리 실패: {exc}"
+            self.peak = 0
+        if take is not None and first_sample is not None and self.peak > SILENT_PEAK and self.sink.frames:
+            try:
+                start_ms = (first_sample - self.source.start_time) * 1000
+                write_mix_record(take, {"voice_start_ms": round(start_ms, 2)})
+                return self.path
+            except OSError as exc:
+                self.error = f"MR 기록 저장 실패: {exc}"
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
 
 
 class Recorder:
@@ -40,14 +142,16 @@ class Recorder:
             peak, self._peak = self._peak, 0
         return peak / 32768
 
-    def start(self, folder: Path, device: int) -> None:
-        """Start asynchronously; report opened stream and completion via events."""
+    def start(self, folder: Path, device: int, backing=None) -> None:
+        """Start asynchronously; report opened stream and completion via events.
+
+        backing: a source of the MR to record with the take (see _Backing), or None."""
         if self.thread is not None and self.thread.is_alive():
             raise RuntimeError("이미 녹음 또는 저장 중입니다.")
         self.stop_requested.clear()
         self.take_peak()  # a new take starts with no peak left from the last one
         self.thread = threading.Thread(
-            target=self._run, args=(folder, device), name="Speaking recording", daemon=False
+            target=self._run, args=(folder, device, backing), name="Speaking recording", daemon=False
         )
         self.thread.start()
 
@@ -55,7 +159,7 @@ class Recorder:
         """Request stop; wait for the finished event before consuming the file."""
         self.stop_requested.set()
 
-    def _run(self, folder: Path, device: int) -> None:
+    def _run(self, folder: Path, device: int, backing_source=None) -> None:
         blocks: queue.Queue[bytes] = queue.Queue(maxsize=256)
         callback_fault = threading.Event()
         fault_message = ""
@@ -67,13 +171,18 @@ class Recorder:
         rate = 48000
         errors: list[str] = []
         disk_failed = False
+        backing = None
+        backing_error = ""
+        first_sample = None  # time.perf_counter() of the take's first sample
 
         def callback(indata, _frames, _time, status):
-            nonlocal last_callback, fault_message
+            nonlocal last_callback, fault_message, first_sample
             last_callback = time.monotonic()
             data = b""
             try:
                 data = bytes(indata)
+                if first_sample is None and data:
+                    first_sample = time.perf_counter() - len(data) // 2 / rate
                 blocks.put_nowait(data)
             except queue.Full:
                 fault_message = "저장 버퍼가 가득 찼습니다. 일부 음성이 누락될 수 있습니다."
@@ -132,12 +241,22 @@ class Recorder:
             if stream is not None and not self.stop_requested.is_set():
                 path, file = reserve_recording(folder, datetime.now())
                 sink = WaveSink(file, rate)
+                if backing_source is not None:
+                    try:
+                        backing = _Backing(backing_source, path)
+                    except Exception as exc:
+                        backing_error = f"MR을 녹음할 수 없습니다: {exc}"
                 started = time.monotonic()
                 last_callback = started
                 stream.start()
-                self.events.put(("started", {"rate": rate, "started": started}))
+                self.events.put(("started", {"rate": rate, "started": started,
+                                             "backing": backing is not None}))
                 checkpoint_at = started
+                pulled_at = started
                 while not self.stop_requested.is_set():
+                    if backing is not None and time.monotonic() - pulled_at >= 0.05:
+                        backing.pull()
+                        pulled_at = time.monotonic()
                     if callback_fault.is_set():
                         raise RuntimeError(fault_message)
                     if not stream.active:
@@ -168,6 +287,8 @@ class Recorder:
                         action()
                     except Exception as exc:
                         errors.append(f"마이크 종료 오류: {exc}")
+            if backing is not None:
+                backing.stop()  # the MR ends with the voice
             if callback_fault.is_set() and fault_message not in errors:
                 errors.append(fault_message)
             if sink is not None:
@@ -214,6 +335,11 @@ class Recorder:
                             )
                     except (OSError, EOFError, wave.Error) as exc:
                         errors.append(f"WAV 검증 실패: {exc}")
+            backing_path = None
+            if backing is not None:
+                backing_path = backing.finish(path, first_sample)
+                backing_error = backing.error
             self.events.put(
-                ("finished", RecordingResult(path, frames, rate, "\n".join(errors), playable))
+                ("finished", RecordingResult(path, frames, rate, "\n".join(errors), playable,
+                                             backing_path, backing_error))
             )

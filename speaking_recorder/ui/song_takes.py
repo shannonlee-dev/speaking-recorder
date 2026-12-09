@@ -1,18 +1,21 @@
-"""Song mode's takes list: newest first, tap to play, ✕ to send to the Recycle Bin."""
+"""Song mode's takes list: newest first, tap to play (or to mix, when the MR was
+recorded with it), ✕ to send to the Recycle Bin."""
 
 from __future__ import annotations
 
 import queue
 import threading
+import wave
 from datetime import datetime
 
-from ..core.takes import raw_original, scan_recordings, take_processing
+from ..core.takes import companions, has_backing, scan_recordings, take_processing
 from ..windows import play_file, recycle_file, set_playback_volume, stop_playback
+from .mixer import MixerWindow
 from .theme import FAINT, GOLD, IVORY, MUTED, PANEL, RAISED, RED, flat_button
 
 
 class SongTakes:
-    """Newest-first list of takes: tap to play, ✕ to send to the Recycle Bin."""
+    """Newest-first list of takes: tap to play or mix, ✕ to send to the Recycle Bin."""
 
     def __init__(self, parent, fonts, scale):
         import tkinter as tk
@@ -28,6 +31,8 @@ class SongTakes:
         self.playing = None
         self.play_timer = None
         self.on_deleted = lambda path: None
+        self.audio = None  # the sound card for the mixer (set by the app)
+        self.mixer = None  # the open MixerWindow
         head = tk.Frame(self.frame, bg=PANEL)
         head.pack(fill="x")
         tk.Label(head, text="Takes", bg=PANEL, fg=IVORY, font=fonts["title"]).pack(side="left")
@@ -145,7 +150,8 @@ class SongTakes:
                      font=self.fonts["body"]).pack(fill="x")
             seconds = int(record.seconds)
             # "gate": a take processed by the removed noise gate (its record still says so).
-            badge = {"tune": "   ·   튠", "gate": "   ·   게이트"}.get(take_processing(record.path), "")
+            badge = "   ·   MR" if has_backing(record.path) else ""
+            badge += {"tune": "   ·   튠", "gate": "   ·   게이트"}.get(take_processing(record.path), "")
             tk.Label(info, text=f"{when:%H:%M}   ·   {seconds // 60:02d}:{seconds % 60:02d}{badge}",
                      anchor="w", bg=bg, fg=MUTED, font=("Segoe UI", 9)).pack(fill="x")
             delete = tk.Label(row, text="✕", bg=bg, fg=FAINT, font=("Segoe UI", 10),
@@ -165,6 +171,9 @@ class SongTakes:
 
         if not self.idle:
             return
+        if self.audio is not None and has_backing(record.path):
+            self.open_mixer(record.path)
+            return
         if self.playing == record.path:
             self.stop()
             return
@@ -181,6 +190,28 @@ class SongTakes:
         # winsound has no end event; clear the highlight when the take should be over.
         self.play_timer = self.frame.after(int(record.seconds * 1000) + 300, self._ended)
         self.render()
+
+    def open_mixer(self, path):
+        from tkinter import messagebox
+
+        if self.mixer is not None and self.mixer.take == path:
+            self.mixer.focus()
+            return
+        self.close_mixer()
+        if self.playing is not None:
+            self.stop()
+        try:
+            mixer = MixerWindow(self.frame.winfo_toplevel(), path, self.audio, self.fonts, self.scale)
+        except (OSError, ValueError, EOFError, wave.Error) as exc:
+            messagebox.showerror("믹스 열기 실패", str(exc), parent=self.frame)
+            return
+        mixer.on_exported = lambda exported: self.refresh()
+        mixer.on_closed = lambda: setattr(self, "mixer", None)
+        self.mixer = mixer
+
+    def close_mixer(self):
+        if self.mixer is not None:
+            self.mixer.close()
 
     def _ended(self):
         self.play_timer = None
@@ -204,10 +235,12 @@ class SongTakes:
         try:
             if self.playing == path:
                 self.stop()
+            if self.mixer is not None and self.mixer.take == path:
+                self.close_mixer()
+            extras = companions(path)  # the untuned original, the MR and their records
             recycle_file(path)
-            raw = raw_original(path)
-            if raw.exists():
-                recycle_file(raw)  # the untuned original goes with its take
+            for extra in extras:
+                recycle_file(extra)
         except (OSError, RuntimeError) as exc:
             messagebox.showerror("삭제 실패", str(exc), parent=self.frame)
             return
