@@ -29,7 +29,7 @@ from .view import RecorderView
 CLIP_WARNING = "입력이 너무 커요 · 오인페 GAIN을 낮춰 주세요"
 CLIP_THRESHOLD = 0.891  # -1 dBFS
 CLIP_HOLD = 3.0  # seconds the warning stays up
-# What the status line and dialogs call each Auto-Tune version; VER1 keeps its old name.
+# What the status line and dialogs call each tune version; VER1 keeps its old name.
 TUNE_NAMES = {autotune.VER1: "하드튠", autotune.VER2: "VER2", autotune.VER3: "VER3"}
 # Ctrl+T / Ctrl+Y / Ctrl+U pick VER1 / VER2 / VER3; Ctrl+I is SELF (the dry voice).
 VERSION_SHORTCUTS = {"t": autotune.VER1, "y": autotune.VER2, "u": autotune.VER3, "i": SELF}
@@ -154,7 +154,7 @@ class RecorderApp:
             "Ctrl+P  최근 파일 재생\n"
             "Esc  재생 중지 (녹음은 계속)\n"
             "Ctrl+O  저장 폴더 열기\n"
-            + ("Ctrl+T/Y/U  오토튠 VER1/VER2/VER3 OFF → ON → MAX\n"
+            + ("Ctrl+T/Y/U  튠 VER1/VER2/VER3 OFF → ON → MAX\n"
                "    VER3 = mode3 믹싱 체인: 잡음 정리 → 튠 → 컴프·EQ → 리버브\n"
                "    (MAX는 하드튠 + 딜레이), 저장 파일엔 잔향 꼬리 최대 2초\n"
                "Ctrl+I  SELF (튠 없이 내 목소리 듣기)\n"
@@ -298,7 +298,7 @@ class RecorderApp:
                 self.update_buttons()
 
     def toggle_listen(self, version: int = autotune.VER1):
-        """Listen button of one Auto-Tune version (VER1 hard tune; VER2 Classic preset; VER3 mode3 pro vocal chain).
+        """Listen button of one tune version (VER1 hard tune; VER2 Classic preset; VER3 mode3 pro vocal chain).
         Pressing another version (or any while all are OFF) switches to it at ON; pressing the
         version that is on steps ON -> MAX -> OFF. ON/MAX play the tuned voice in the
         headphones; OFF leaves the dry voice to the interface's Direct Monitor. Without the
@@ -358,7 +358,7 @@ class RecorderApp:
         try:
             self.monitor.set_autotune(self.autotune_level, key, version)
         except OSError as exc:
-            messagebox.showerror("오토튠 키 변경 실패", str(exc), parent=self.root)
+            messagebox.showerror("튠 키 변경 실패", str(exc), parent=self.root)
             return
         self.autotune_key = key
         self.update_buttons()
@@ -377,7 +377,7 @@ class RecorderApp:
             except Exception as exc:
                 events.put((path, str(exc)))
 
-        threading.Thread(target=work, name="Auto-Tune take", daemon=False).start()
+        threading.Thread(target=work, name="Tune take", daemon=False).start()
 
     def set_monitor_volume(self, value):
         percent = int(float(value))

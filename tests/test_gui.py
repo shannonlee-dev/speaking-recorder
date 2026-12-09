@@ -733,7 +733,7 @@ class ModeTests(unittest.TestCase):
         self.assertFalse(view.pitch_live)
         idle_texts = [view.pitch_canvas.itemcget(i, "text") for i in view.pitch_canvas.find_all()
                       if view.pitch_canvas.type(i) == "text"]
-        self.assertTrue(any("오토튠을 켜면" in t for t in idle_texts), idle_texts)
+        self.assertTrue(any("튠을 켜면" in t for t in idle_texts), idle_texts)
         native = FakeNative()
         native.pitch = lambda: (198.0, 196.0, 0.95)  # G3, 18 cents sharp
         self.give_headphones(song, native)
@@ -866,7 +866,7 @@ class ModeTests(unittest.TestCase):
         self.give_headphones(song, native)
         labels = {w.cget("text") for w in song.view.listen_buttons[1].master.winfo_children()
                   if w.winfo_class() == "Label"}
-        self.assertTrue({"오토튠 VER1", "VER2", "VER3"} <= labels, labels)
+        self.assertTrue({"튠 VER1", "VER2", "VER3"} <= labels, labels)
         self.assertEqual(self.button_texts(song), {1: "OFF", 2: "OFF", 3: "OFF"})
         song.toggle_listen(2)
         self.assertEqual(self.button_texts(song), {1: "OFF", 2: "ON", 3: "OFF"})

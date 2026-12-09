@@ -28,16 +28,16 @@ PANEL = "#19191c"
 RAISED = "#232327"
 MUTED = _hex_mix(IVORY, INK, 0.55)
 FAINT = _hex_mix(IVORY, INK, 0.78)
-VIOLET = "#8f6bd8"  # Auto-Tune ON: the one "electronic" accent on the stage
-HOT = "#e0457b"     # Auto-Tune MAX
+VIOLET = "#8f6bd8"  # Tune ON: the one "electronic" accent on the stage
+HOT = "#e0457b"     # Tune MAX
 FRAME_MS = 30
 PITCH_POINTS = 80  # 4 s of history at the controller's 50 ms poll
 ROW_MIN = 20       # px per semitone row (before DPI scale); sets how many rows fit
 LISTEN_OFF = "OFF · 원래 목소리는 오인페 Direct Monitor로"
-# Auto-Tune versions (autotune.VER1..VER3): the label beside each button and the stage title.
+# Tune versions (autotune.VER1..VER3): the label beside each button and the stage title.
 # SELF (0): the dry voice through the app (no tune), after the versions.
 SELF = 0
-VERSION_LABELS = {1: "오토튠 VER1", 2: "VER2", 3: "VER3", SELF: "SELF"}
+VERSION_LABELS = {1: "튠 VER1", 2: "VER2", 3: "VER3", SELF: "SELF"}
 STAGE_TITLES = {1: "H A R D   T U N E", 2: "V E R 2", 3: "V E R 3"}
 PITCH_TARGETS = {1: "하드튠", 2: "VER2", 3: "VER3"}
 
@@ -367,7 +367,7 @@ class SongView:
         x = 20 * s
         c.create_text(x, 30 * s, anchor="w", text="Pitch", fill=IVORY, font=self.fonts["title"])
         if not self.pitch_live:
-            c.create_text(w / 2, h / 2, text="오토튠을 켜면\n지금 부르는 음이 여기 보여요",
+            c.create_text(w / 2, h / 2, text="튠을 켜면\n지금 부르는 음이 여기 보여요",
                           fill=MUTED, font=self.fonts["body"], justify="center")
             return
         tuned = self.autotune_level != 0
