@@ -13,7 +13,7 @@ from ..devices import microphone_choices
 from ..modes import ENGLISH, SONG, Mode
 from ..monitoring import Monitor, output_choices
 from ..recording import Recorder, RecordingResult
-from ..settings import load_noise_gate, load_settings, save_noise_gate, save_settings
+from ..settings import load_settings, save_settings
 from ..windows import (
     desktop_folder,
     microphone_access_issue,
@@ -33,7 +33,6 @@ CLIP_HOLD = 3.0  # seconds the warning stays up
 TUNE_NAMES = {autotune.VER1: "하드튠", autotune.VER2: "VER2", autotune.VER3: "VER3"}
 # Ctrl+T / Ctrl+Y / Ctrl+U pick VER1 / VER2 / VER3; Ctrl+I is SELF (the dry voice).
 VERSION_SHORTCUTS = {"t": autotune.VER1, "y": autotune.VER2, "u": autotune.VER3, "i": SELF}
-GATE_NAME = "노이즈 게이트"  # status line name of a gate-only take
 
 
 class RecorderApp:
@@ -73,12 +72,6 @@ class RecorderApp:
         self.autotune_key = None  # (tonic, minor) chosen to match the beat; None = automatic
         self.take_key = None
         self.tune_events = queue.Queue()
-        # Noise gate (song mode): heard while the app plays the voice, applied to every take
-        # (the value at the take's start). Needs the DLL; without it nothing is gated.
-        self.noise_gate = load_noise_gate(self.config) if mode is SONG else False
-        self.gate_take = False
-        if self.monitor is not None:
-            self.monitor.gate = self.noise_gate and self.autotune_ready
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         actions = {
             "refresh_devices": self.refresh_devices,
@@ -95,7 +88,6 @@ class RecorderApp:
                 monitor_output_changed=self.restart_monitor,
                 monitor_volume=self.set_monitor_volume,
                 key_changed=self.key_changed,
-                noise_gate=self.set_noise_gate,
             )
         view = SongView if mode is SONG else RecorderView
         self.view = view(root, self.folder, mode, actions)
@@ -220,7 +212,6 @@ class RecorderApp:
             # Switching output restarts the engine, which would cut a take fed by it.
             self.view.monitor_output.configure(state="readonly" if ready and idle else "disabled")
             self.view.set_key(self.autotune_key, self.autotune_ready and self.state != "tuning")
-            self.view.set_noise_gate(self.noise_gate, self.autotune_ready)
 
     def mic_changed(self):
         if self.monitor is None:
@@ -318,7 +309,7 @@ class RecorderApp:
             return
         same = version == self.autotune_version
         if version == SELF:
-            # The dry voice through the app: tuning off (mode3 at level 0 + the gate).
+            # The dry voice through the app: tuning off (mode3 at level 0).
             if self.autotune_ready:
                 try:
                     self.monitor.set_autotune(autotune.OFF, self.autotune_key, autotune.VER3)
@@ -347,15 +338,6 @@ class RecorderApp:
             self.show_monitor_status()  # the tuner's delay changes the total
         self.update_buttons()
 
-    def set_noise_gate(self, on: bool):
-        """The gate switch: applies to what is heard now and to takes started from now on."""
-        self.noise_gate = bool(on)
-        self.monitor.set_gate(self.noise_gate and self.autotune_ready)
-        try:
-            save_noise_gate(self.config, self.noise_gate)
-        except OSError as exc:
-            self.show_warning("설정 저장 실패", f"노이즈 게이트 설정을 저장하지 못했어요.\n{exc}")
-
     def reset_tune_level(self):
         """Listening stopped on its own: show OFF, as nothing tuned is heard any more.
         The version stays chosen. A take already recording keeps the version and level it
@@ -371,7 +353,7 @@ class RecorderApp:
     def key_changed(self, key):
         from tkinter import messagebox
 
-        # SELF listens on mode3 at level 0 (dry + gate); it is not an engine of its own.
+        # SELF listens on mode3 at level 0 (dry); it is not an engine of its own.
         version = autotune.VER3 if self.autotune_version == SELF else self.autotune_version
         try:
             self.monitor.set_autotune(self.autotune_level, key, version)
@@ -381,16 +363,16 @@ class RecorderApp:
         self.autotune_key = key
         self.update_buttons()
 
-    def begin_tuning(self, path, level, key, version=autotune.VER1, gate=False):
+    def begin_tuning(self, path, level, key, version=autotune.VER1):
         self.state = "tuning"
-        self.tuning_name = TUNE_NAMES[version] if level else GATE_NAME
+        self.tuning_name = TUNE_NAMES[version]
         self.view.status.set(f"{self.tuning_name} 적용 중…")
         self.update_buttons()
         events = self.tune_events
 
         def work():
             try:
-                autotune.apply_to_take(path, level=level, key=key, version=version, gate=gate)
+                autotune.apply_to_take(path, level=level, key=key, version=version)
                 events.put((path, None))
             except Exception as exc:
                 events.put((path, str(exc)))
@@ -430,7 +412,6 @@ class RecorderApp:
         self.started = None
         self.tune_take = self.autotune_level
         self.tune_version_take = self.autotune_version
-        self.gate_take = self.noise_gate and self.autotune_ready
         self.take_key = self.autotune_key
         self.view.timer.set("00:00")
         self.view.status.set("마이크 여는 중…")
@@ -581,10 +562,9 @@ class RecorderApp:
             else ("저장 완료" if result.path else "대기 · 녹음 데이터 없음")
         )
         self.update_buttons()
-        if (self.tune_take or self.gate_take) and result.path is not None and not discard \
+        if self.tune_take and result.path is not None and not discard \
                 and not result.error and not self.close_mode:
-            self.begin_tuning(result.path, self.tune_take, self.take_key, self.tune_version_take,
-                              self.gate_take)
+            self.begin_tuning(result.path, self.tune_take, self.take_key, self.tune_version_take)
             return
         if result.error:
             self.close_mode = None

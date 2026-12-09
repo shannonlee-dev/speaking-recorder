@@ -1,4 +1,4 @@
-"""Read and atomically persist the selected recording directory and song-mode switches."""
+"""Read and atomically persist the selected recording directory, keeping other keys."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ def load_settings(path: Path) -> tuple[Path | None, str | None]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and "save_folder" not in data:
-            return None, None  # only other settings saved (e.g. the noise gate): default folder
+            return None, None  # only other settings saved (e.g. an old noise_gate key): default folder
         value = data["save_folder"]
         if not isinstance(value, str) or not value or not Path(value).is_absolute():
             raise ValueError("저장 위치가 올바른 절대 경로가 아닙니다.")
@@ -56,13 +56,3 @@ def _write(path: Path, data: dict) -> None:
 def save_settings(path: Path, folder: Path) -> None:
     """Save the recording folder, keeping the file's other settings."""
     _write(path, {**_read(path), "save_folder": str(folder)})
-
-
-def load_noise_gate(path: Path) -> bool:
-    """Song mode's noise gate switch; on when missing or unreadable."""
-    value = _read(path).get("noise_gate", True)
-    return value if isinstance(value, bool) else True
-
-
-def save_noise_gate(path: Path, on: bool) -> None:
-    _write(path, {**_read(path), "noise_gate": bool(on)})

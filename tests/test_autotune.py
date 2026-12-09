@@ -118,50 +118,7 @@ class NoteNameTests(unittest.TestCase):
         self.assertIsNone(autotune.describe_pitch(0))
 
 
-def write_noisy(path, parts, seed=5):
-    """Mono take from (seconds, tone dBFS or None) parts over -65 dBFS Gaussian noise."""
-    import random
-
-    rng = random.Random(seed)
-    noise = 32768 * 10 ** (-65 / 20)
-    samples = []
-    for seconds, tone_db in parts:
-        amp = 0 if tone_db is None else 32768 * 10 ** (tone_db / 20) * math.sqrt(2)
-        start = len(samples)
-        for i in range(int(RATE * seconds)):
-            t = (start + i) / RATE
-            samples.append(max(-32768, min(32767, round(rng.gauss(0, noise) + amp * math.sin(2 * math.pi * 220 * t)))))
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(RATE)
-        w.writeframes(struct.pack(f"<{len(samples)}h", *samples))
-    return len(samples)
-
-
-def rms_dbfs(path, start, end):
-    with wave.open(str(path), "rb") as r:
-        r.setpos(int(start * RATE))
-        data = r.readframes(int((end - start) * RATE))
-    values = struct.unpack(f"<{len(data) // 2}h", data)
-    return 10 * math.log10(sum(v * v for v in values) / len(values) / 32768 ** 2 + 1e-20)
-
-
-class GateRecordTests(unittest.TestCase):
-    def test_gate_floor_hint_clamps(self):
-        with TemporaryDirectory() as temp:
-            silent, loud = Path(temp) / "silent.wav", Path(temp) / "loud.wav"
-            with wave.open(str(silent), "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(RATE)
-                w.writeframes(bytes(RATE * 2))
-            write_tone(loud, 220.0, seconds=1.0, amplitude=1500)  # about -30 dBFS
-            for path, expected in ((silent, -80.0), (loud, -45.0)):
-                with wave.open(str(path), "rb") as reader:
-                    self.assertEqual(autotune.gate_floor_dbfs(reader), expected)
-                    self.assertEqual(reader.tell(), 0)  # rewound for the render
-
+class TakeRecordTests(unittest.TestCase):
     def test_legacy_raw_without_record_is_tune(self):
         with TemporaryDirectory() as temp:
             take = Path(temp) / "take.wav"
@@ -172,6 +129,7 @@ class GateRecordTests(unittest.TestCase):
             write_tone(take.parent / ".raw" / "take.wav", 220.0, seconds=0.1)
             self.assertEqual(autotune.take_processing(take), "tune")
             self.assertTrue(autotune.is_tuned(take))
+            # A take gated by the removed noise gate keeps its badge.
             (take.parent / ".raw" / "take.json").write_text('{"tune": false, "gate": true}', encoding="utf-8")
             self.assertEqual(autotune.take_processing(take), "gate")
             (take.parent / ".raw" / "take.json").write_text("not json", encoding="utf-8")
@@ -352,8 +310,8 @@ class AutoTuneTests(unittest.TestCase):
         self.assertEqual(autotune._load().ta_version(), 8)
         self.assertEqual(autotune.AutoTune(RATE, version=autotune.VER3).latency, 59)
 
-    def test_gate_off_matches_v7(self):
-        """With the gate off, every version renders byte-identical to the version-7 DLL."""
+    def test_renders_match_v7(self):
+        """Every version renders byte-identical to the version-7 DLL (the v8 gate stays off)."""
         import ctypes
         import shutil
         import _ctypes
@@ -385,25 +343,13 @@ class AutoTuneTests(unittest.TestCase):
             finally:
                 _ctypes.FreeLibrary(old._handle)
 
-    def test_gate_only_take_quiets_noise_and_keeps_voice(self):
-        with TemporaryDirectory() as temp:
-            take = Path(temp) / "take.wav"
-            frames = write_noisy(take, [(1.0, None), (1.0, -20.0), (1.0, None)])
-            original = take.read_bytes()
-            raw = autotune.apply_to_take(take, autotune.OFF, gate=True)
-            self.assertEqual(raw.read_bytes(), original)
-            with wave.open(str(take), "rb") as r:
-                self.assertEqual(r.getnframes(), frames)
-            self.assertLessEqual(rms_dbfs(take, 2.5, 3.0), -90.0)
-            self.assertLessEqual(abs(rms_dbfs(take, 1.25, 1.75) - rms_dbfs(raw, 1.25, 1.75)), 0.5)
-            self.assertEqual(autotune.take_processing(take), "gate")
-
-    def test_tuned_and_gated_take_is_tune(self):
+    def test_tuned_take_is_tune(self):
         with TemporaryDirectory() as temp:
             take = Path(temp) / "take.wav"
             write_tone(take, 226.0)
-            autotune.apply_to_take(take, autotune.ON, gate=True)
+            autotune.apply_to_take(take, autotune.ON)
             self.assertEqual(autotune.take_processing(take), "tune")
+            self.assertEqual((take.parent / ".raw" / "take.json").read_text(encoding="utf-8"), '{"tune": true}')
             self.assertLess(abs(1200 * math.log2(measure_hz(take) / 220.0)), 10)
 
     def test_ver3_selects_mode3_with_level_then_hint(self):

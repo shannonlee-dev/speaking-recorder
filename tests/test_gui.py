@@ -563,6 +563,9 @@ class ModeTests(unittest.TestCase):
         self.assertTrue(song.monitor_on, "recording must not stop monitoring")
         song.set_monitor_volume("40")
         self.assertEqual(song.monitor.gain, 0.4)
+        self.assertEqual(song.view.monitor_volume.cget("to"), 200)  # up to 200 %
+        song.set_monitor_volume("200")
+        self.assertEqual(song.monitor.gain, 2.0)
         audio.duplex.active = False  # device unplugged
         self.root.update()
         time.sleep(0.1)
@@ -992,7 +995,7 @@ class ModeTests(unittest.TestCase):
         self.assertNotIn("하드튠", row)
         song.shutdown()
 
-    def test_badges_tell_tune_from_gate(self):
+    def test_badges_tell_tune_from_legacy_gate(self):
         import wave
 
         song = self.song_app()
@@ -1080,56 +1083,33 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(song.view.listen_buttons[ui_app.SELF].cget("text"), "ON")
         song.shutdown()
 
-    def test_gate_toggle_saves_and_reaches_monitor(self):
-        from speaking_recorder.settings import load_noise_gate
-
+    def test_noise_gate_switch_is_gone(self):
         song, native = self.listening_song()
-        self.assertTrue(song.view.noise_gate_var.get())
-        song.toggle_listen(1)
-        song.view.noise_gate_check.invoke()  # untick
-        self.assertFalse(song.monitor.gate)
-        self.assertEqual([c for c in native.calls if c[0] == "gate"][-1], ("gate", False))
-        self.assertFalse(load_noise_gate(song.config))
+        self.assertFalse(hasattr(song.view, "noise_gate_check"))
+
+        def texts(widget):
+            found = [widget.cget("text")] if widget.winfo_class() in ("Label", "Checkbutton") else []
+            for child in widget.winfo_children():
+                found += texts(child)
+            return found
+
+        self.assertNotIn("노이즈 게이트", texts(self.root))
+        song.toggle_listen(ui_app.SELF)
+        self.assertEqual([c for c in native.calls if c[0] == "gate"], [])
         song.shutdown()
 
-    def test_without_the_dll_listening_is_not_gated(self):
-        from speaking_recorder import autotune
-
-        with patch.object(autotune, "available", return_value=False):
-            song = self.song_app()
-        self.assertFalse(song.autotune_ready)
-        self.assertFalse(song.monitor.gate)  # the saved switch stays on, but nothing can gate
-        self.assertEqual(str(song.view.noise_gate_check.cget("state")), "disabled")
-        song.shutdown()
-
-    def test_saved_gate_setting_is_restored(self):
-        from speaking_recorder.settings import save_noise_gate
-
-        save_noise_gate(self.folder / "song-settings.json", False)
-        song = self.song_app()
-        self.assertFalse(song.view.noise_gate_var.get())
-        self.assertFalse(song.monitor.gate)
-        song.shutdown()
-
-    def test_take_started_with_gate_is_gated_even_if_toggled(self):
+    def test_untuned_take_is_saved_as_recorded(self):
         from speaking_recorder import autotune
 
         song = self.song_app()
         self.assertTrue(song.autotune_ready)
-        applied = []
-
-        def fake_apply(path, level=autotune.ON, key=None, version=autotune.VER1, gate=False):
-            applied.append(dict(level=level, gate=gate))
-            return path
-
-        with patch.object(autotune, "apply_to_take", side_effect=fake_apply):
+        with patch.object(autotune, "apply_to_take") as apply:
             song.start()
             self.wait_for(lambda: song.state == "recording")
-            song.view.noise_gate_check.invoke()  # off mid-take: the take keeps its start value
             song.stop()
-            self.wait_for(lambda: song.state == "idle" and applied)
-            self.wait_for(lambda: song.view.status.get() == "노이즈 게이트 적용 완료")
-        self.assertEqual(applied, [dict(level=autotune.OFF, gate=True)])
+            self.wait_for(lambda: song.state == "idle")
+        apply.assert_not_called()
+        self.assertEqual(song.view.status.get(), "저장 완료")
         song.shutdown()
 
 

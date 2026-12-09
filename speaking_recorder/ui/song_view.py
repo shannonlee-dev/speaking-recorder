@@ -35,7 +35,7 @@ PITCH_POINTS = 80  # 4 s of history at the controller's 50 ms poll
 ROW_MIN = 20       # px per semitone row (before DPI scale); sets how many rows fit
 LISTEN_OFF = "OFF · 원래 목소리는 오인페 Direct Monitor로"
 # Auto-Tune versions (autotune.VER1..VER3): the label beside each button and the stage title.
-# SELF (0): the dry voice through the app (noise gate only, no tune), after the versions.
+# SELF (0): the dry voice through the app (no tune), after the versions.
 SELF = 0
 VERSION_LABELS = {1: "오토튠 VER1", 2: "VER2", 3: "VER3", SELF: "SELF"}
 STAGE_TITLES = {1: "H A R D   T U N E", 2: "V E R 2", 3: "V E R 3"}
@@ -164,17 +164,8 @@ class SongView:
         self.monitor_volume_text = tk.Label(volume, text="100%", width=5, anchor="e", bg=PANEL,
                                             fg=IVORY, font=("Segoe UI", 9))
         self.monitor_volume_text.pack(side="right")
-        # Noise gate switch: lowers the quiet between phrases in what is heard and saved.
-        self.noise_gate_var = tk.BooleanVar(value=True)
-        self.noise_gate_check = tk.Checkbutton(
-            volume, text="노이즈 게이트", variable=self.noise_gate_var, bg=PANEL, fg=MUTED,
-            selectcolor=RAISED, activebackground=PANEL, activeforeground=IVORY,
-            font=self.fonts["small"], bd=0, highlightthickness=0, cursor="hand2",
-            command=lambda: actions["noise_gate"](self.noise_gate_var.get()) if "noise_gate" in actions else None,
-        )
-        self.noise_gate_check.pack(side="right", padx=(0, 10))
         self.monitor_volume = tk.Scale(
-            volume, from_=0, to=150, orient="horizontal", showvalue=False,
+            volume, from_=0, to=200, orient="horizontal", showvalue=False,
             command=actions["monitor_volume"], bg=PANEL, troughcolor=RAISED,
             activebackground=GOLD, highlightthickness=0, bd=0, sliderrelief="flat",
             sliderlength=16, width=6, cursor="hand2",
@@ -275,10 +266,6 @@ class SongView:
                 activebackground=_hex_mix(color, IVORY, 0.25) if shown or plain else FAINT,
                 state="normal" if enabled else "disabled",
             )
-
-    def set_noise_gate(self, on: bool, enabled: bool) -> None:
-        self.noise_gate_var.set(on)
-        self.noise_gate_check.configure(state="normal" if enabled else "disabled")
 
     def selected_key(self):
         index = self.key_box.current()
@@ -633,6 +620,7 @@ class SongTakes:
                      anchor="w", bg=bg, fg=GOLD if playing else IVORY,
                      font=self.fonts["body"]).pack(fill="x")
             seconds = int(record.seconds)
+            # "gate": a take processed by the removed noise gate (its record still says so).
             badge = {"tune": "   ·   튠", "gate": "   ·   게이트"}.get(take_processing(record.path), "")
             tk.Label(info, text=f"{when:%H:%M}   ·   {seconds // 60:02d}:{seconds % 60:02d}{badge}",
                      anchor="w", bg=bg, fg=MUTED, font=("Segoe UI", 9)).pack(fill="x")
