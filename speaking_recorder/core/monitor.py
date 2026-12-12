@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import deque
 from array import array
+from collections import deque
 
 from .devices import LOW_LATENCY_HOST, monitor_input
 from .levels import PcmLevel, dbfs
+from .pcm import audioop, peak16
 
 # Voiced level a PortAudio-fallback mode3 tuner assumes at start: the chain's AutoLevel target.
 FALLBACK_LEVEL_HINT_DBFS = -18.0
@@ -21,18 +22,23 @@ FALLBACK_LEVEL_HINT_DBFS = -18.0
 
 def mix(data: bytes, gain: float, channels: int) -> tuple[bytes, int]:
     """Apply gain with clipping, copy mono to every output channel; return input peak."""
-    samples = array("h")
-    samples.frombytes(data)
-    peak = max(map(abs, samples), default=0)
-    scaled = array(
-        "h", (max(-32768, min(32767, int(sample * gain))) for sample in samples)
-    )
+    return _output(data, gain, channels), peak16(data)
+
+
+def _output(data, gain, channels):
+    if gain == 0:
+        return bytes(len(data) * channels)
+    if gain != 1:
+        # Keep truncation towards zero. audioop.mul rounds negative fractions down.
+        scaled = (int(sample * gain) for sample in memoryview(data).cast("h"))
+        if abs(gain) > 1:
+            scaled = (max(-32768, min(32767, value)) for value in scaled)
+        data = array("h", scaled).tobytes()
     if channels == 1:
-        return scaled.tobytes(), peak
-    out = array("h", bytes(len(scaled) * 2 * channels))
-    for channel in range(channels):
-        out[channel::channels] = scaled
-    return out.tobytes(), peak
+        return data
+    if channels == 2:
+        return audioop.tostereo(data, 2, 1, 1)
+    return array("h", (v for v in memoryview(data).cast("h") for _ in range(channels))).tobytes()
 
 
 class Monitor:
@@ -44,6 +50,7 @@ class Monitor:
         # PortAudio below stays as the fallback when it cannot start.
         self.native = native
         self.using_native = False
+        self._outputs = ()
         self._timeouts = 0
         self.stream = None
         self.input_level = PcmLevel()
@@ -75,6 +82,11 @@ class Monitor:
         if self.using_native:
             return self.native.alive() and self.native.info().wait_timeouts == self._timeouts
         return self.stream is not None and bool(self.stream.active)
+
+    @property
+    def open_outputs(self) -> tuple[str, ...]:
+        """Only successfully started streams own a route, independent of UI selection."""
+        return self._outputs if self.active else ()
 
     @property
     def latency_ms(self) -> int:
@@ -165,28 +177,34 @@ class Monitor:
         self.output_level = PcmLevel()
         source = monitor_input(self.audio, device)
         devices = self.audio.query_devices()
+        targets = tuple(devices[i]["name"].strip() for i in (output, mirror) if i is not None)
         if mirror is not None and self.native is None:
             raise OSError("동시 출력에는 Windows 튠 엔진이 필요합니다.")
         if self.native is not None:
             try:
-                names = (devices[source]["name"].strip(), devices[output]["name"].strip())
+                names = (devices[source]["name"].strip(), *targets)
                 if mirror is None:
                     self.native.start(*names)
                 else:
-                    self.native.start_dual(*names, devices[mirror]["name"].strip())
+                    self.native.start_dual(*names)
             except OSError:
                 if mirror is not None:
                     raise
                 pass  # fall back to PortAudio below
             else:
                 self.using_native = True
-                self._timeouts = self.native.info().wait_timeouts
-                self.rate = self.native.info().sample_rate
-                if mirror is None:
-                    self.native.set_gain(self._gain)
-                self.set_autotune(self.autotune, self.key, self.version, self.out_of_key, self.mix)
-                if mirror is not None:
-                    self.native.set_gain(self._gain)
+                try:
+                    info = self.native.info()
+                    self._timeouts, self.rate = info.wait_timeouts, info.sample_rate
+                    if mirror is None:
+                        self.native.set_gain(self._gain)
+                    self.set_autotune(self.autotune, self.key, self.version, self.out_of_key, self.mix)
+                    if mirror is not None:
+                        self.native.set_gain(self._gain)
+                except Exception:
+                    self.stop()
+                    raise
+                self._outputs = targets
                 return
         hosts = self.audio.query_hostapis()
         out_info = devices[output]
@@ -209,14 +227,13 @@ class Monitor:
             try:
                 data = bytes(indata)
                 self.input_level.push(data, _frames, rate)
-                # Clipping is judged on the raw input: mode3's limiter would hide it.
-                raw = array("h")
-                raw.frombytes(data)
-                peak = max(map(abs, raw), default=0)
                 tuner = self.tuner
-                if tuner is not None:
-                    data = tuner.process(data)
-                data, _ = mix(data, self._gain, channels)
+                if tuner is None:
+                    data, peak = mix(data, self._gain, channels)
+                else:
+                    # Judge clipping before the tuner and its limiter.
+                    peak = peak16(data)
+                    data = _output(tuner.process(data), self._gain, channels)
                 outdata[:] = data
                 self.output_level.push(data, _frames, rate)
                 with self._lock:
@@ -236,7 +253,11 @@ class Monitor:
                     callback=callback,
                     extra_settings=extra,
                 )
-                stream.start()
+                try:
+                    stream.start()
+                except Exception:
+                    stream.close()
+                    raise
             except Exception as exc:
                 failures.append(f"{rate}Hz: {exc}")
                 continue
@@ -246,6 +267,7 @@ class Monitor:
             except Exception:
                 self.stop()  # never leave the untuned voice playing behind a failed start
                 raise
+            self._outputs = targets
             return
         raise RuntimeError(
             "모니터링을 시작할 수 없습니다. 출력 장치를 바꾸거나 다른 앱의 사용 여부를 "
@@ -272,6 +294,7 @@ class Monitor:
         self.autotune, self.key, self.version, self.out_of_key, self.mix = level, key, version, out_of_key, mix
 
     def stop(self) -> None:
+        self._outputs = ()
         if self.using_native:
             self.native.stop()
             self.using_native = False

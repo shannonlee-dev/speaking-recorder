@@ -10,11 +10,11 @@ import queue
 import threading
 import time
 import wave
-from array import array
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from .pcm import peak16
 from .takes import backing_track, write_mix_record
 from .wav import WaveSink, reserve_recording
 
@@ -69,9 +69,7 @@ class _Backing:
 
     def _write(self, data: bytes) -> None:
         self.sink.write(data)
-        samples = array("h")
-        samples.frombytes(data)
-        self.peak = max(self.peak, max(samples), -min(samples))
+        self.peak = max(self.peak, peak16(data))
 
     def pull(self) -> None:
         if not self.running:
@@ -198,9 +196,7 @@ class Recorder:
                 fault_message = f"오디오 입력 오류 ({status}). 일부 음성이 누락될 수 있습니다."
                 callback_fault.set()
             try:  # input level for the clipping warning; never affects the recording
-                samples = array("h")
-                samples.frombytes(data[: len(data) // 2 * 2])
-                peak = max(map(abs, samples), default=0)
+                peak = peak16(data)
                 with self._peak_lock:
                     self._peak = max(self._peak, peak)
             except Exception:

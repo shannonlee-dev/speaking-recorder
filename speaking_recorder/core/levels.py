@@ -3,7 +3,7 @@
 import math
 from collections import deque
 
-from .mix import audioop
+from .pcm import audioop
 
 
 def dbfs(rms):

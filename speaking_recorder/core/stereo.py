@@ -1,8 +1,8 @@
 """Forward a selected app to a shared stereo render endpoint."""
 
 from .devices import LOW_LATENCY_HOST
-from .mix import audioop
 from .levels import PcmLevel
+from .pcm import audioop
 
 
 def cable_output(audio):

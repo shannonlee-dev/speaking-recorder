@@ -184,6 +184,19 @@ class FakeOutput:
 
 
 class PlayerTests(unittest.TestCase):
+    def test_start_failure_releases_output_stream(self):
+        from unittest.mock import Mock
+
+        audio = Mock()
+        stream = audio.RawOutputStream.return_value
+        stream.start.side_effect = OSError("busy")
+        player = Player(audio, Mock())
+        player.mix.length.return_value = 48_000
+        with self.assertRaises(OSError):
+            player.play()
+        stream.close.assert_called_once()
+        self.assertFalse(player.playing)
+
     def test_plays_the_mix_to_the_end_then_rewinds(self):
         with TemporaryDirectory() as temp:
             mix = Mix(make_take(Path(temp)))

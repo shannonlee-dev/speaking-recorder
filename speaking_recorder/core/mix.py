@@ -12,15 +12,11 @@ from __future__ import annotations
 
 import sys
 import threading
-import warnings
 import wave
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-with warnings.catch_warnings():
-    warnings.simplefilter("ignore", DeprecationWarning)  # stdlib until 3.12; audioop-lts after
-    import audioop
-
+from .pcm import audioop
 from .takes import backing_track, read_mix_record, write_mix_record
 
 RATE = 48000
@@ -248,9 +244,14 @@ class Player:
         self.pause()
         if self._position >= self.mix.length():
             self.seek(0)
-        self.stream = self.audio.RawOutputStream(samplerate=RATE, channels=2, dtype="int16",
-                                                 callback=self._callback)
-        self.stream.start()
+        stream = self.audio.RawOutputStream(samplerate=RATE, channels=2, dtype="int16",
+                                            callback=self._callback)
+        try:
+            stream.start()
+        except Exception:
+            stream.close()
+            raise
+        self.stream = stream
 
     def pause(self) -> None:
         stream, self.stream = self.stream, None

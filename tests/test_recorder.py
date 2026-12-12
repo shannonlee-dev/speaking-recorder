@@ -394,6 +394,7 @@ class BackingTrackTests(unittest.TestCase):
         """Recording through the DLL monitor: the device's stamp of the first frame places
         the voice; silence the DLL put in for lost frames is noted in the mix record."""
         from test_monitor import FakeNative
+
         from speaking_recorder.core.takes import read_mix_record
         from speaking_recorder.tune import NativeCaptureAudio
 

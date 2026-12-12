@@ -151,6 +151,34 @@ class MonitoringTests(unittest.TestCase):
         self.assertAlmostEqual(monitor.take_peak(), 32000 / 32768)
         monitor.stop()
 
+    def test_monitor_reports_only_open_endpoints_and_closes_failed_streams(self):
+        from unittest.mock import Mock
+
+        audio = DuplexAudio()
+        monitor = Monitor(audio)
+        monitor.start(0, 3)
+        self.assertEqual(monitor.open_outputs, (audio.devices[3]["name"],))
+        audio.opened[-1][1].active = False
+        self.assertEqual(monitor.open_outputs, ())
+        monitor.stop()
+        failed = Mock()
+        failed.start.side_effect = OSError("busy")
+        audio.RawStream = Mock(return_value=failed)
+        with self.assertRaises(RuntimeError):
+            monitor.start(0, 3)
+        self.assertEqual(failed.close.call_count, audio.RawStream.call_count)
+        self.assertEqual(monitor.open_outputs, ())
+
+    def test_gain_preserves_signed_truncation_and_full_scale_peak(self):
+        pcm = struct.pack("<7h", -32768, -101, -1, 0, 1, 101, 32767)
+        for gain in (0, .35, 1, 1.5):
+            for channels in (1, 2):
+                expected = [max(-32768, min(32767, int(v * gain)))
+                            for v in struct.unpack("<7h", pcm) for _ in range(channels)]
+                out, peak = mix(pcm, gain, channels)
+                self.assertEqual(out, struct.pack(f"<{len(expected)}h", *expected))
+                self.assertEqual(peak, 32768)
+
     def test_start_reports_every_failed_rate(self):
         monitor = Monitor(DuplexAudio(fail_rates={48000, 44100}))
         with self.assertRaises(RuntimeError) as caught:
