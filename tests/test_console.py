@@ -165,3 +165,23 @@ class BoosterControls(unittest.TestCase):
         self.assertEqual(db_label(None), "측정 대기")
         self.assertEqual(db_label(-100), "무음")
         self.assertEqual(db_label(-12.35), "-12.3 dBFS")
+
+
+class HostPollingTests(unittest.TestCase):
+    def test_idle_scan_wait_is_interruptible_by_audio_controls_and_close(self):
+        from unittest.mock import patch
+
+        from speaking_recorder.booster import AudioHost
+
+        with patch("speaking_recorder.booster.threading.Thread"):
+            host = AudioHost()
+        host.set_active(False)
+        self.assertGreater(host.interval, 1)
+        for change in (lambda: host.controls.configure("output"),
+                       lambda: host.controls.boost("app", 120),
+                       lambda: host.controls.session("app", 55),
+                       lambda: host.set_active(True), host.close):
+            host.wake.clear()
+            change()
+            self.assertTrue(host.wake.is_set())
+        self.assertLess(host.interval, .3)

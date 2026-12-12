@@ -38,7 +38,8 @@ def send_target(value):
 
 
 class Controls:
-    def __init__(self):
+    def __init__(self, on_change=lambda: None):
+        self._on_change = on_change
         self.apps = {}
         self.sink = None
         self._dirty = False
@@ -52,6 +53,7 @@ class Controls:
                 change["Percent"] = percent
             if muted is not None:
                 change["Mute"] = muted
+        self._on_change()
 
     def boost(self, key, percent):
         with self._lock:
@@ -60,6 +62,7 @@ class Controls:
             else:
                 self.apps[key] = {"Enabled": True, "Percent": percent}
             self._dirty = True
+        self._on_change()
 
     def configure(self, sink=None, reset=False):
         with self._lock:
@@ -67,6 +70,7 @@ class Controls:
             if reset:
                 self.apps.clear()
             self._dirty = True
+        self._on_change()
 
     def take(self):
         with self._lock:
@@ -81,13 +85,23 @@ class Controls:
 
 class AudioHost:
     def __init__(self):
-        self.controls = Controls()
+        self.wake = threading.Event()
+        self.controls = Controls(self.wake.set)
+        self.interval = .22
         self.targets = (None, None)
         self.mixer = False
         self.state = {}
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self._run, name="Audio controls", daemon=True)
         self.worker.start()
+
+    def set_active(self, active):
+        # Windows session enumeration is expensive even when there is no sound.
+        interval = .22 if active else 2.0
+        if interval != self.interval:
+            self.interval = interval
+            if active:
+                self.wake.set()
 
     def _run(self):
         if getattr(sys, "frozen", False):
@@ -101,7 +115,10 @@ class AudioHost:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW,
             ) as proc:
-                while not self.stop.is_set():
+                while True:
+                    self.wake.clear()
+                    if self.stop.is_set():
+                        break
                     local, cable = self.targets
                     pending = self.controls.take()
                     request = dict(pending, Local=local, Cable=cable,
@@ -112,13 +129,17 @@ class AudioHost:
                     state = json.loads(proc.stdout.readline())
                     state["targets"] = (local, cable)
                     self.state = state
-                    self.stop.wait(.22)
+                    self.wake.wait(self.interval)
                 proc.stdin.close()
                 proc.wait()
         except (ValueError, OSError):
             self.state = {"Error": "볼륨 엔진 연결 실패 · .NET 10 설치와 앱 파일을 확인하세요."}
 
-    def close(self):
+    def request_stop(self):
         self.stop.set()
+        self.wake.set()
+
+    def close(self):
+        self.request_stop()
         self.worker.join(6)
 

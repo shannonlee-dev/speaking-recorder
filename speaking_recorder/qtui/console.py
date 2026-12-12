@@ -26,7 +26,7 @@ from .. import tune
 from ..booster import AudioHost, db_label
 from ..chrome import ChromeCapture
 from ..config import APP_NAME
-from ..core.routes import companion, device_title, is_cable, map_output, routes
+from ..core.routes import AUDIBLE_PEAK, companion, device_title, is_cable, map_output, routes
 from ..core.stereo import CablePreview, StereoSend, cable_output
 from ..endpoints import Endpoints, set_default
 from ..ui.dialogs import messagebox
@@ -812,6 +812,11 @@ class Console:
             polish(self.stop_button, danger=busy)
         if self.video and self.on_page(self.video.frame):
             self.video.update(snapshot)
+        if self.host:
+            audible = any(d.sounding for d in snapshot.devices.values())
+            cable_audio = snapshot.sink is not None and snapshot.sink.level > AUDIBLE_PEAK
+            self.host.set_active(busy or self.host.mixer or audible or cable_audio
+                                 or bool(self.host.controls.apps))
         if self.host and self.host.mixer and self.app_mixer:
             self.app_mixer.update()
         if not self.on_page(self.home):

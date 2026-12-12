@@ -1451,6 +1451,94 @@ class ModeTests(unittest.TestCase):
         self.assertFalse(song.loopback_ok)
         song.shutdown()
 
+    def test_studio_animation_sleeps_when_idle_and_resumes_for_live_input(self):
+        song = self.song_app()
+        self.show()
+        view = song.view
+        self.assertFalse(view.frame_timer.isActive())
+        view.show_pitch((220, 220, 1))
+        self.assertTrue(view.frame_timer.isActive())
+        view.show_pitch(None)
+        self.assertFalse(view.frame_timer.isActive())
+        view.stop_button.configure(state="normal")
+        self.assertTrue(view.frame_timer.isActive())
+        view.body.hide()
+        self.assertFalse(view.frame_timer.isActive())
+        view.body.show()
+        self.assertTrue(view.frame_timer.isActive())
+        view.stop_button.configure(state="disabled")
+        self.assertFalse(view.frame_timer.isActive())
+        song.shutdown()
+
+    def test_library_coalesces_refresh_and_cancels_scan_on_close(self):
+        from threading import Event
+
+        song = self.song_app()
+        takes = song.view.library
+        entered, cancelled = Event(), Event()
+
+        def scan(folder, cancel=None):
+            entered.set()
+            if cancel is not None and cancel.wait(2):
+                cancelled.set()
+            return []
+
+        with patch("speaking_recorder.qtui.song_takes.scan_recordings", side_effect=scan) as read:
+            takes.refresh()
+            self.wait_for(entered.is_set)
+            for _ in range(10):
+                takes.refresh()
+            song.shutdown()
+            self.assertTrue(cancelled.is_set())
+            self.assertEqual(read.call_count, 1)
+
+    def test_large_library_loads_more_rows_on_scroll(self):
+        from test_mix import write_wav
+
+        song = self.song_app()
+        self.show()
+        takes = song.view.library
+        for n in range(64):
+            write_wav(song.folder / f"{n}.wav", 100, 4800)
+        takes.refresh()
+        self.wait_for(lambda: len(takes.records) == 64)
+        self.assertLess(len(takes.row_widgets), 64)
+        bar = takes.scroll.verticalScrollBar()
+        for _ in range(6):
+            self.pump()
+            bar.setValue(bar.maximum())
+        self.assertEqual([r.record for r in takes.row_widgets], takes.records)
+        song.shutdown()
+
+    def test_take_interactions_keep_rows_and_refresh_their_state(self):
+        from test_mix import write_wav
+
+        song = self.song_app()
+        takes = song.view.library
+        song.folder.mkdir(exist_ok=True)
+        for name in ("one.wav", "two.wav"):
+            write_wav(song.folder / name, 100, 4800)
+        takes.refresh()
+        self.wait_for(lambda: len(takes.records) == 2)
+        first, second = takes.row_widgets
+        with patch("speaking_recorder.qtui.song_takes.play_file"):
+            takes.toggle(first.record)
+            self.assertEqual(first.play.text(), "재생 중")
+            takes.toggle(second.record)
+            self.assertEqual(first.play.text(), "재생")
+            self.assertEqual(second.play.text(), "재생 중")
+        song.stop_playback()
+        self.assertIsNone(takes.play_timer)
+        self.assertIsNone(takes.playing)
+        takes.set_idle(False)
+        self.assertFalse(first.delete.isEnabled())
+        self.assertFalse(second.play.isEnabled())
+        takes.set_idle(True)
+        self.assertTrue(first.delete.isEnabled())
+        self.assertEqual(second.play.text(), "재생")
+        self.assertEqual(takes.row_widgets, [first, second])
+        song.shutdown()
+
     def test_take_without_mr_still_plays_on_tap(self):
         song = self.song_app()
         day = song.folder / "2026-12-09"

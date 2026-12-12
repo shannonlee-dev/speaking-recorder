@@ -4,7 +4,6 @@ the MR was recorded with it); the cross sends it to the Recycle Bin."""
 
 from __future__ import annotations
 
-import queue
 import threading
 import wave
 from datetime import datetime
@@ -26,7 +25,7 @@ from ..core.takes import companions, has_backing, scan_recordings, take_processi
 from ..ui.dialogs import messagebox
 from ..windows import play_file, recycle_file, set_playback_volume, stop_playback
 from . import theme
-from .kit import pill
+from .kit import pill, set_on
 from .mixer import MixerWindow
 from .theme import CHROME, FAINT, HOVER, LINE, PANEL, QUIET, RAISED, TEXT, VOICE, polish
 
@@ -80,15 +79,10 @@ class TakeRow(QFrame):
         self.takes, self.record = takes, record
         s = scale
         playing = record.path == takes.playing
-        idle = takes.idle
+        self.newest = newest
         self.setObjectName("TakeRow")
         self.setFixedHeight(round(46 * s))
-        background = RAISED if playing else "transparent"
-        self.setStyleSheet(
-            f"QFrame#TakeRow {{ background: {background}; border-radius: {round(10 * s)}px; }}"
-            + (f"QFrame#TakeRow:hover {{ background: {RAISED}; }}" if idle else ""))
-        if idle:
-            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         row = QHBoxLayout(self)
         row.setContentsMargins(round(12 * s), 0, round(6 * s), 0)
         row.setSpacing(round(12 * s))
@@ -105,16 +99,17 @@ class TakeRow(QFrame):
             row.addWidget(label)
             return label
 
-        cell(f"{number:02d}", 22, TEXT if bright else QUIET, "semibold")
+        self.number = cell(f"{number:02d}", 22, TEXT if bright else QUIET, "semibold")
         cell(f"{when:%H:%M}", 44, TEXT, "semibold")
         cell(f"{seconds // 60:02d}:{seconds % 60:02d}", 44, QUIET,
              align=Qt.AlignmentFlag.AlignRight)
         row.addSpacing(round(4 * s))
         # "gate": a take processed by the removed noise gate (its record still says so).
         badges = []
-        if has_backing(record.path):
+        backing, effect = takes.details[record.path]
+        if backing:
             badges.append(("MR", CHROME))
-        processing = BADGES.get(take_processing(record.path))
+        processing = BADGES.get(effect)
         if processing:
             badges.append(processing)
         for text, color in badges:
@@ -126,19 +121,28 @@ class TakeRow(QFrame):
             badge.setFixedHeight(round(20 * s))
             row.addWidget(badge)
         row.addStretch(1)
-        mixes = takes.audio is not None and has_backing(record.path)
-        self.play = pill("재생 중" if playing else ("믹스" if mixes else "재생"),
+        self.action = "믹스" if takes.audio is not None and backing else "재생"
+        self.play = pill("재생 중" if playing else self.action,
                          lambda: takes.toggle(record), role="voice", on=playing)
         self.play.setStyleSheet(
             f"QPushButton {{ min-height: {round(28 * s)}px; max-height: {round(28 * s)}px;"
             f" border-radius: {round(14 * s)}px; padding: 0 {round(12 * s)}px;"
             f" font-size: {round(12 * s)}px; }}")
-        self.play.setEnabled(idle)
         row.addWidget(self.play)
         self.delete = CrossButton(s)
-        self.delete.setEnabled(idle)
         self.delete.clicked.connect(lambda: takes.delete(record.path))
         row.addWidget(self.delete)
+        self.set_playing(playing)
+
+    def set_playing(self, playing):
+        background = RAISED if playing else "transparent"
+        radius = round(10 * self.takes.scale)
+        self.setStyleSheet(
+            f"QFrame#TakeRow {{ background: {background}; border-radius: {radius}px; }}"
+            f"QFrame#TakeRow:enabled:hover {{ background: {RAISED}; }}")
+        self.number.setStyleSheet(f"color: {TEXT if playing or self.newest else QUIET};")
+        self.play.setText("재생 중" if playing else self.action)
+        set_on(self.play, playing)
 
     def mousePressEvent(self, event):
         event.accept()  # the release comes back here, not to the list behind
@@ -159,10 +163,13 @@ class SongTakes:
         self.frame.setStyleSheet(f"QFrame#TakesPanel {{ background: {PANEL}; border: 1px solid {LINE};"
                                  f" border-radius: {round(14 * s)}px; }}")
         self.records = []
+        self.details = {}
         self.row_widgets: list[TakeRow] = []
         self.folder = None
-        self.generation = 0
-        self.results = queue.Queue()
+        self._worker = None
+        self._cancel = threading.Event()
+        self._result = None
+        self._closed = False
         self.idle = True
         self.playing = None
         self.play_timer = None
@@ -197,6 +204,7 @@ class SongTakes:
         self.rows_layout.setContentsMargins(0, 0, round(6 * s), 0)
         self.rows_layout.setSpacing(round(2 * s))
         self.scroll.setWidget(self.rows)
+        self.scroll.verticalScrollBar().valueChanged.connect(self._scroll)
         self.scroll.viewport().setStyleSheet(f"background: {PANEL};")
         outer.addWidget(self.scroll, 1)
         outer.addSpacing(round(12 * s))
@@ -240,33 +248,52 @@ class SongTakes:
         self.refresh()
 
     def refresh(self):
-        if self.folder is None:
+        if self.folder is None or self._closed:
             return
-        self.generation += 1
-        generation, folder, results = self.generation, self.folder, self.results
+        if self._worker is not None:
+            # Coalesce changes into one fresh scan after the previous reader exits.
+            self._cancel.set()
+            return
+        self._cancel.clear()
+        self._worker = threading.Thread(target=self._scan, args=(self.folder,),
+                                        name="Take library", daemon=True)
+        self._worker.start()
 
-        def scan():
-            try:
-                results.put((generation, scan_recordings(folder)))
-            except OSError:
-                results.put((generation, []))
-
-        threading.Thread(target=scan, daemon=True).start()
+    def _scan(self, folder):
+        try:
+            records = scan_recordings(folder, cancel=self._cancel)
+            details = {}
+            for record in records:
+                if self._cancel.is_set():
+                    return
+                path = record.path
+                details[path] = has_backing(path), take_processing(path)
+            self._result = records, details
+        except OSError:
+            self._result = [], {}
 
     def poll(self):
-        try:
-            while True:
-                generation, records = self.results.get_nowait()
-                if generation == self.generation:
-                    self.records = records
-                    self.render()
-        except queue.Empty:
-            pass
+        if self._closed or self._worker is None or self._worker.is_alive():
+            return
+        self._worker = None
+        result, self._result = self._result, None
+        if self._cancel.is_set():
+            self.refresh()
+        elif result is not None:
+            self.records, self.details = result
+            self.render()
+
+    def close(self):
+        self._closed = True
+        self._cancel.set()
+        self._cancel_timer()
+        if self._worker is not None:
+            self._worker.join(timeout=.5)  # don't hang the UI on an unavailable drive
 
     def set_idle(self, idle):
         if idle != self.idle:
             self.idle = idle
-            self.render()
+            self.rows.setEnabled(idle)
 
     def _clear(self):
         while self.rows_layout.count():
@@ -290,8 +317,26 @@ class SongTakes:
             self.rows_layout.addWidget(empty)
             self.rows_layout.addStretch(1)
             return
+        self.scroll.verticalScrollBar().setValue(0)
+        self._append_rows()
+
+    def _scroll(self, value):
+        bar = self.scroll.verticalScrollBar()
+        if value > 0 and bar.maximum() - value < round(200 * self.scale):
+            self._append_rows()
+
+    def _append_rows(self):
+        start, total = len(self.row_widgets), len(self.records)
+        if start >= total:
+            return
+        s = self.scale
         day = None
-        for position, record in enumerate(self.records):
+        if start:
+            self.rows_layout.takeAt(self.rows_layout.count() - 1)  # trailing stretch
+            day = datetime.fromtimestamp(self.records[start - 1].modified).date()
+        batch = max(24, self.scroll.viewport().height() // round(46 * s) + 6)
+        for position in range(start, min(total, start + batch)):
+            record = self.records[position]
             when = datetime.fromtimestamp(record.modified)
             if when.date() != day:
                 day = when.date()
@@ -322,14 +367,19 @@ class SongTakes:
         except (OSError, RuntimeError) as exc:
             messagebox.showerror("재생 실패", str(exc), parent=self.frame)
             return
-        self.playing = record.path
+        self._set_playing(record.path)
         self._cancel_timer()
         # winsound has no end event; clear the highlight when the take should be over.
         self.play_timer = QTimer(self.frame)
         self.play_timer.setSingleShot(True)
         self.play_timer.timeout.connect(self._ended)
         self.play_timer.start(int(record.seconds * 1000) + 300)
-        self.render()
+
+    def _set_playing(self, path):
+        previous, self.playing = self.playing, path
+        for row in self.row_widgets:
+            if row.record.path in (previous, path):
+                row.set_playing(row.record.path == path)
 
     def _cancel_timer(self):
         if self.play_timer is not None:
@@ -361,13 +411,12 @@ class SongTakes:
         if self.play_timer is not None:
             self.play_timer.deleteLater()
         self.play_timer = None
-        self.playing = None
-        self.render()
+        self._set_playing(None)
 
     def stop(self):
         stop_playback()
         self._cancel_timer()
-        self._ended()
+        self._set_playing(None)
 
     def delete(self, path):
         if not self.idle:

@@ -14,6 +14,7 @@ import wave
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from stat import S_ISREG
 
 RAW_FOLDER = ".raw"
 MR_FOLDER = ".mr"
@@ -28,24 +29,29 @@ class Recording:
     modified: float = 0
 
 
-def scan_recordings(folder: Path) -> list[Recording]:
+def scan_recordings(folder: Path, cancel=None) -> list[Recording]:
     """Every readable WAV under ``folder``, newest first; hidden folders are skipped."""
     records = []
-    if not folder.exists():
-        return records
-    for path in folder.rglob("*"):
-        if path.suffix.lower() != ".wav" or not path.is_file():
-            continue
-        if any(part.startswith(".") for part in path.relative_to(folder).parts[:-1]):
-            continue  # e.g. the .raw originals kept under tuned takes
-        try:
-            stat = path.stat()
-            with wave.open(str(path), "rb") as audio:
-                seconds = audio.getnframes() / audio.getframerate()
-            date = datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d")
-            records.append(Recording(path, date, seconds, stat.st_size, stat.st_mtime))
-        except (OSError, EOFError, wave.Error, ZeroDivisionError):
-            continue
+    for parent, dirs, files in os.walk(folder):
+        if cancel is not None and cancel.is_set():
+            return []
+        dirs[:] = [name for name in dirs if not name.startswith(".")]
+        for name in files:
+            if not name.lower().endswith(".wav"):
+                continue
+            if cancel is not None and cancel.is_set():
+                return []
+            path = Path(parent) / name
+            try:
+                stat = path.stat()
+                if not S_ISREG(stat.st_mode):
+                    continue
+                with wave.open(str(path), "rb") as audio:
+                    seconds = audio.getnframes() / audio.getframerate()
+                date = datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d")
+                records.append(Recording(path, date, seconds, stat.st_size, stat.st_mtime))
+            except (OSError, EOFError, wave.Error, ZeroDivisionError):
+                continue
     return sorted(records, key=lambda item: (item.modified, item.path.name), reverse=True)
 
 

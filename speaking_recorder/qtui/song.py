@@ -492,7 +492,6 @@ class SongView:
         self.hovered = False
         self.level = 0.0
         self.t = 0.0
-        self.spin = 0.0
         self.line_since = None  # monotonic time the voice line started drawing in
         stage_layout.addWidget(self.canvas, 1)
 
@@ -606,10 +605,11 @@ class SongView:
         self.frame_timer.timeout.connect(self._tick)
         self._visibility = _Visibility(self)
         body.installEventFilter(self._visibility)
-        if body.isVisible():
-            self.frame_timer.start()
+        self.stop_button.listeners.append(lambda _: self._resume())
+        self._resume()
         if hasattr(root, "on_destroy"):
             root.on_destroy(self._cancel_tick)
+            root.on_destroy(self.library.close)
 
     def _size_window(self, root):
         """Wide enough that the stage leads; clamped to the screen like the Tk window."""
@@ -629,7 +629,9 @@ class SongView:
 
     # ---- frames ---------------------------------------------------------------------------
     def _resume(self):
-        if not self.frame_timer.isActive():
+        if not self.body.isVisible() or (not self.pitch_live and self.stop_button.state == "disabled"):
+            self._pause()
+        elif not self.frame_timer.isActive():
             self.frame_timer.start()
 
     def _pause(self):
@@ -644,11 +646,10 @@ class SongView:
     def _tick(self):
         try:
             self.t += FRAME_MS / 1000
-            recording = self.stop_button.state != "disabled"
-            self.spin += (FRAME_MS / 1000) * (1.6 if recording else 0.25)
             if self.body.isVisible():
                 self.canvas.update()
-                self.pitch_canvas.update()
+                if self.pitch_live:
+                    self.pitch_canvas.update()
         except RuntimeError:
             pass  # The window is closing.
 
@@ -741,7 +742,11 @@ class SongView:
         live = sample is not None
         if live and not self.pitch_live:
             self.line_since = time.monotonic()  # the voice line draws in
-        self.pitch_live = live
+        if self.pitch_live != live:
+            self.pitch_live = live
+            self._resume()
+            self.canvas.update()
+            self.pitch_canvas.update()
         if sample is None:
             self.pitch_history.clear()
             self.pitch_now = self.pitch_target = None

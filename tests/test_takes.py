@@ -17,6 +17,19 @@ from speaking_recorder.core.takes import (
 
 
 class LibraryTests(unittest.TestCase):
+    def test_scan_prunes_hidden_audio_directories_before_reading_them(self):
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name in (".raw", ".mr", ".archive", "normal"):
+                (folder / name).mkdir()
+            with patch("os.scandir", wraps=os.scandir) as scan:
+                self.assertEqual(scan_recordings(folder), [])
+            visited = {Path(call.args[0]).name for call in scan.call_args_list}
+            self.assertIn("normal", visited)
+            self.assertFalse(visited & {".raw", ".mr", ".archive"})
+
     def test_nested_wav_metadata_and_invalid_files(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

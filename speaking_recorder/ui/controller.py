@@ -22,7 +22,6 @@ from ..windows import (
     open_folder,
     play_file,
     settings_file,
-    stop_playback,
 )
 
 # Input-clipping warning on the status line (it covers the status for CLIP_HOLD seconds).
@@ -542,9 +541,8 @@ class RecorderApp:
             self.monitor.gain = percent / 100  # stays muted if switched off mid-take
         self.view.monitor_volume_text.configure(text=f"{percent}%")
 
-    @staticmethod
-    def stop_playback():
-        stop_playback()
+    def stop_playback(self):
+        self.view.library.stop()
 
     def start(self):
         from .dialogs import messagebox
@@ -774,14 +772,16 @@ class RecorderApp:
             self.view.library.refresh()
 
     def shutdown(self):
-        if self.console:
-            self.console.close()
+        self.root.after_cancel(self.poll_id)
+        if self.console and self.console.host:
+            self.console.host.request_stop()
         if getattr(self.view.library, "mixer", None) is not None:
             self.view.library.close_mixer()
         if self.monitor is not None:
             self.monitor.stop()
         self.stop_playback()
-        self.root.after_cancel(self.poll_id)
+        if self.console:
+            self.console.close()
         self.root.destroy()
 
     def on_recording_deleted(self, path):
