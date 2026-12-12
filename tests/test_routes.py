@@ -94,6 +94,7 @@ class RouteTests(unittest.TestCase):
 
     def test_titles_and_listeners_come_from_windows_properties(self):
         from types import SimpleNamespace as Row
+
         from speaking_recorder.core.routes import device_title, outputs
 
         def row(name, description, hardware, form, container="", capture=False, **kw):
@@ -118,6 +119,7 @@ class RouteTests(unittest.TestCase):
 
     def test_mic_finds_its_own_output_by_container(self):
         from types import SimpleNamespace as Row
+
         from speaking_recorder.core.routes import Output, companion
         devices = {n: Output(n, n, "", container=c) for n, c in
                    (("JBL", "C377C227-0000"), ("Fuse", "9e608cc4-0000"), ("Digital", ""))}
@@ -142,3 +144,29 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(second_lane(jbl, (), devices(), jbl, fuse), fuse)  # the mic's device
         self.assertEqual(second_lane(fuse, (), {}, cable), "")
         self.assertEqual(second_lane("", (), {}, ""), "")
+
+
+class LiveRouteTests(unittest.TestCase):
+    def test_open_outputs_are_never_replaced_with_a_default(self):
+        from speaking_recorder.core.routes import live_routes
+
+        live = live_routes(("USB", "CABLE Input"), True, "USB", {"JBL"}, False)
+        self.assertFalse(live.local or live.voice or live.chrome or live.preview)
+        live = live_routes(("USB", "CABLE Input"), True, "JBL", {"JBL"}, True)
+        self.assertFalse(live.local)
+        self.assertTrue(live.voice and live.chrome)
+        self.assertEqual(live.preview, "JBL")
+        self.assertEqual(live_routes(("USB",), False, "", {"USB"}, False).local, "USB")
+
+    def test_stale_windows_sessions_do_not_revive_detached_devices(self):
+        from speaking_recorder.core.routes import second_lane
+
+        state = {"Chrome": [dict(Output="Removed", Muted=False, Peak=.2)],
+                 "Apps": [dict(Key="chrome", IsBoosting=True)]}
+        current = routes(state, "USB", available={"USB"})
+        self.assertFalse(current.playback or current.booster or current.peak)
+        self.assertEqual(second_lane("USB", ("Removed",), {}), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

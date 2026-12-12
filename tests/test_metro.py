@@ -173,6 +173,62 @@ class MetroTests(unittest.TestCase):
                routes({}, "Phones"))
         self.assertIn("mic", m.started)
 
+    def test_windows_to_cable_exists_only_for_direct_playback(self):
+        m = self.map
+        for direct, sharing in ((False, False), (False, True), (True, False), (True, True)):
+            sessions = [dict(Output="CABLE Input", Peak=.2, Muted=False)] if direct else []
+            m.draw("Mic", "USB", False, False, sharing, 0, 0, 0, True, "", None, None, 0,
+                   routes({"Chrome": sessions}, "USB"))
+            nodes = {st.key: (st.x, st.y) for st in m.stations}
+            lines = [seg for seg in m.segments if seg.points[0] == nodes["local"]
+                     and seg.points[-1] == nodes["virtual"]]
+            self.assertEqual(len(lines), int(direct))
+            self.assertEqual(m.segment("share").on, sharing)
+            if direct:
+                self.assertIn("직접 재생", m.texts())
+                self.assertIn("local", m.active)
+
+    def test_disconnected_cable_clears_sends_preview_and_clicks(self):
+        m = self.map
+        for width, height in ((1400, 640), (640, 380)):
+            m.resize(width, height)
+            for available in (True, False, True):
+                m.draw("Mic", "USB", True, True, True, .1, .1, .1, available,
+                       "", -22, -24, 0, routes({"Receivers": ["Discord"]}, "USB"),
+                       preview=True)
+                self.assertEqual("virtual" in m.active, available)
+                self.assertEqual("receivers" in m.active, available)
+                self.assertEqual(m.segment("preview") is not None, available)
+                for key in ("virtual", "share", "preview"):
+                    self.assertEqual(key in dict(m.edges), available)
+
+    def test_preview_meter_is_not_evidence_for_a_second_windows_route(self):
+        m = self.map
+        m.draw("Mic", "USB", False, False, False, 0, 0, 0, True, "", None, None, .3,
+               routes({}, "USB"), preview=True, devices={"USB": Output("USB", "USB", "", .3)})
+        self.assertTrue(m.segment("preview").on)
+        self.assertFalse(m.segment("win0").on)
+        self.assertNotIn("local", m.active)
+
+    def test_idle_readings_skip_rebuild_but_meter_and_resize_still_update(self):
+        m = self.map
+        def draw(level):
+            m.draw("Mic", "USB", True, False, False, level, 0, 0, True,
+                   "", -22, None, 0, routes({}, "USB"))
+        draw(.1)
+        with patch.object(m, "_build", wraps=m._build) as build:
+            draw(.1)
+            build.assert_not_called()
+            draw(.3)
+            self.assertEqual(next(s.peak for s in m.stations if s.key == "mic"), .3)
+            m.show()
+            QApplication.processEvents()
+            before = m.nodes["earphones"].x()
+            m.resize(640, 380)
+            QApplication.processEvents()
+            self.assertLess(m.nodes["earphones"].x(), before)
+            m.hide()
+
     def test_final_listen_line_runs_only_while_previewing(self):
         m = self.map
         for name in ("MiniFuse 1", "Headphones"):

@@ -60,7 +60,7 @@ def outputs(rows):
     """Every real output from the endpoint rows, keyed by name."""
     return {r.name: Output(r.name, device_title(r),
                            LISTENERS.get(getattr(r, "form", None), "출력"),
-                           r.level, r.muted, r.default, getattr(r, "container", "") or "")
+                           r.level, r.muted or getattr(r, "percent", None) == 0, r.default, getattr(r, "container", "") or "")
             for r in rows if not r.capture and not is_cable(r.name)}
 
 
@@ -78,7 +78,7 @@ def second_lane(local, other, devices, default="", partner=""):
     else the mic's own device. So whatever makes sound has a node."""
     sounding = sorted((o for o in devices.values() if o.sounding), key=lambda o: not o.default)
     for name in (*other, *(o.name for o in sounding), default, partner):
-        if name and name != local and not is_cable(name):
+        if name in devices and name != local and not is_cable(name):
             return name
     return ""
 
@@ -100,7 +100,7 @@ def map_output(state, selected, available, default, monitoring):
     return default if default in physical else ""
 
 
-def routes(state, local_name):
+def routes(state, local_name, *, available=None):
     boosted = next((a for a in state.get("Apps") or []
                     if a["Key"] == "chrome" and a["IsBoosting"]), None)
     booster = ""
@@ -116,8 +116,12 @@ def routes(state, local_name):
         name = row["Output"]
         if boosted and state.get("Output"):
             name = state["Output"]["Name"]
+        if available is not None and name not in available:
+            continue
         outputs.add(name)
         peak = max(peak, row["Peak"])
+    if not outputs:
+        booster = ""
     direct = {n for n in outputs if is_cable(n)}
     receivers = state.get("Receivers")
     if receivers is not None:
@@ -129,3 +133,37 @@ def routes(state, local_name):
                   peak, None if receivers is None else tuple(receivers),
                   playback, booster)
 
+
+
+@dataclass(frozen=True)
+class LiveRoutes:
+    """Open destinations confirmed against the current Windows endpoint list."""
+    local: str
+    voice: bool
+    chrome: bool
+    preview: str
+
+
+def live_routes(open_outputs, sharing, preview, physical, cable_available):
+    local = next((n for n in open_outputs if n in physical and not is_cable(n)), "")
+    return LiveRoutes(
+        local,
+        cable_available and any(is_cable(n) for n in open_outputs),
+        cable_available and sharing,
+        preview if cable_available and preview in physical else "",
+    )
+
+
+@dataclass(frozen=True)
+class Lane:
+    on: bool
+    windows: bool
+    muted: bool
+
+
+def output_lane(out, *, voice, preview, chrome, muted=False):
+    """A meter cannot identify the source of a local monitor or preview."""
+    muted = muted or out.muted
+    active = voice or preview or chrome or out.sounding
+    windows = out.default or chrome or (out.sounding and not (voice or preview))
+    return Lane(active and not muted, windows and not muted, muted)

@@ -14,14 +14,17 @@ import sys
 
 class BlockDesktopImports(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in {'tkinter', 'winsound', 'winreg', 'sounddevice'}:
+        if fullname.split('.')[0] in {'PySide6', 'tkinter', 'winsound', 'winreg', 'sounddevice'}:
             raise AssertionError('Core imported desktop dependency: ' + fullname)
-        if fullname in {'speaking_recorder.windows', 'speaking_recorder.ui'}:
+        if fullname in {'speaking_recorder.windows', 'speaking_recorder.ui', 'speaking_recorder.qtui'}:
             raise AssertionError('Core imported application layer: ' + fullname)
 
 sys.meta_path.insert(0, BlockDesktopImports())
 from speaking_recorder import config, tune
-from speaking_recorder.core import devices, mix, monitor, recorder, takes, wav
+import pkgutil
+from speaking_recorder import core
+for module in pkgutil.iter_modules(core.__path__, core.__name__ + "."):
+    importlib.import_module(module.name)
 """
         result = subprocess.run(
             [sys.executable, "-c", code],

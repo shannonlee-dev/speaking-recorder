@@ -18,7 +18,7 @@ from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPainterPath, QPainte
 from PySide6.QtWidgets import QToolTip, QWidget
 
 from ..booster import db_label, send_level, send_target
-from ..core.routes import Output, second_lane
+from ..core.routes import Output, output_lane, second_lane
 from . import theme
 from .theme import BG, CHROME, FAINT, LISTEN, QUIET, RED, TEXT, TRACK, VIRTUAL, VOICE
 
@@ -61,6 +61,7 @@ class Station:
     width: float = 160  # room for the label
     icon: str = ""  # listener pictogram drawn after the station
     extra: list = field(default_factory=list)
+    bypass: bool = False
 
 
 def rounded(points, radius):
@@ -131,7 +132,6 @@ class Metro(QWidget):
         self.setMinimumSize(640, 380)
         self.segments: list[Segment] = []
         self.stations: list[Station] = []
-        self.notes: list = []  # (x, y, text, colour, align)
         self.nodes: dict[str, QRectF] = {}
         self.edges: list = []  # (key, hit shape)
         self.lanes: list[str] = []
@@ -141,6 +141,7 @@ class Metro(QWidget):
         self.hover = None
         self.z = 1.0
         self.args = None
+        self._font_scale = None
         self.animator = QTimer(self)
         self.animator.setInterval(16)
         self.animator.timeout.connect(self._animate)
@@ -187,8 +188,8 @@ class Metro(QWidget):
 
     def mouseMoveEvent(self, event):
         p = event.position()
-        edge = None if self.node_at(p.x(), p.y()) else self.edge_at(p.x(), p.y())
         node = self.node_at(p.x(), p.y())
+        edge = None if node else self.edge_at(p.x(), p.y())
         target = edge or node
         self.setCursor(Qt.CursorShape.PointingHandCursor if target else Qt.CursorShape.ArrowCursor)
         if edge != self.hover:
@@ -197,7 +198,7 @@ class Metro(QWidget):
             if edge:
                 state = "운행 중 · 눌러서 중지" if self.lit.get(edge) else "운행 중지 · 눌러서 운행"
                 if edge.startswith("win"):
-                    state = ("기본 출력 · Windows 소리가 여기로 갑니다" if self.lit.get(edge)
+                    state = ("기본 출력 · Windows 소리가 여기로 갑니다" if self.lanes[int(edge[3:])] == self.default_output
                              else "눌러서 이 장치를 Windows 기본 출력으로")
                 QToolTip.showText(event.globalPosition().toPoint(),
                                   f"{EDGE_NAMES.get(edge, edge)}\n{state}", self)
@@ -216,14 +217,26 @@ class Metro(QWidget):
 
     # --- scene ---------------------------------------------------------------------------
     def draw(self, *args, **kwargs):
+        # Endpoint snapshots are immutable values. Copy the mutable name index
+        # so replacing an entry in the same dictionary also invalidates the scene.
+        if kwargs.get("devices") is not None:
+            kwargs["devices"] = kwargs["devices"].copy()
+        if self.args == (args, kwargs):
+            return
         self.args = (args, kwargs)
         self._build(args, kwargs)
 
     def _build(self, args, kwargs):
         self._scene(*args, **kwargs)
         now = time.monotonic()
+        keys = {key for key, _ in self.edges}
+        self.lit = {k: v for k, v in self.lit.items() if k in keys}
+        self.started = {k: v for k, v in self.started.items() if k in keys}
+        if self.hover and self.hover not in keys:
+            self.hover = None
+            QToolTip.hideText()
         for seg in self.segments:
-            if seg.key is None:
+            if seg.key not in keys:
                 continue
             was = self.lit.get(seg.key)
             if seg.on and was is False:
@@ -244,10 +257,10 @@ class Metro(QWidget):
                cable_peak, cable_available, effect, input_db, virtual_db, local_peak, paths,
                dual=False, local_muted=False, cable_muted=False, peak_db=None, mic_open=False,
                missing_mic=False, missing_output=False, preview=False, tuned=True,
-               default_output="", devices=None, partner=""):
+               default_output="", devices=None, partner="", local_switch=True):
         w, h = self.width(), self.height()
         z = self.z = self.zoom()
-        self.segments, self.stations, self.notes = [], [], []
+        self.segments, self.stations = [], []
         self.active = set()
         left, right, top, bottom = 34 * z, w - 30 * z, 84 * z, h - 70 * z
 
@@ -262,9 +275,11 @@ class Metro(QWidget):
         voice_on = voice_on and not missing_mic
         mic_live = voice_on and (dual or not virtual) and not missing_output
         shared = voice_on and virtual and cable_available
-        hearing = mic_live or paths.local or local_peak > 0 or (preview and not cable_muted)
-        sending = shared or stereo_on or paths.direct
-        playing = bool(paths.playback)
+        preview = preview and cable_available and bool(local)
+        stereo_on = stereo_on and cable_available
+        direct = paths.direct and cable_available
+        sending = shared or stereo_on or direct
+        playing = bool(paths.local or paths.other or direct)
         devices = devices or {}
 
         def device(name):
@@ -280,8 +295,16 @@ class Metro(QWidget):
         opened = (voice_on or mic_open) and not missing_mic
         tuning = voice_on and tuned
         self.segments.append(Segment([(mic_x, yV), (input_x, yV)], VOICE, voice_on, "mic"))
-        self.segments.append(Segment([(input_x, yV), (tune_x, yV)], VOICE, voice_on, "tune"))
-        self.segments.append(Segment([(tune_x, yV), (split_x, yV)], VOICE, voice_on))
+        if voice_on and not tuned:
+            # The switch still controls tuning while the signal bypasses the station.
+            offset = 20 * z
+            self.segments.append(Segment(
+                [(input_x, yV), (tune_x - 2 * offset, yV),
+                 (tune_x - offset, yV - offset), (tune_x + offset, yV - offset),
+                 (tune_x + 2 * offset, yV), (split_x, yV)], VOICE, True, "tune"))
+        else:
+            self.segments.append(Segment([(input_x, yV), (tune_x, yV)], VOICE, voice_on, "tune"))
+            self.segments.append(Segment([(tune_x, yV), (split_x, yV)], VOICE, voice_on))
         maximum = db_label(peak_db).removesuffix(" dBFS")
         self.stations.append(Station(
             "mic", mic_x, yV, "마이크",
@@ -295,29 +318,31 @@ class Metro(QWidget):
         self.stations.append(Station(
             "tune", tune_x, yV, "오토튠",
             effect if tuning else "꺼짐 · 통과" if voice_on else "꺼짐", tuning, VOICE,
-            transfer=True, width=split_x - tune_x + 60 * z))
+            transfer=True, bypass=voice_on and not tuned, width=split_x - tune_x + 60 * z))
 
         # ---- outputs: my voice's device, then one more lane
-        audible = hearing and not local_muted and bool(local)
         second = second_lane(local, paths.other, devices, default_output, partner)
-        self.lanes = [n for n in (local, second) if n]
+        self.lanes = [local, second] if second else [local] if local else []
 
         def lane(name, voice):
             out = device(name)
             chrome = name in paths.other or (voice and paths.local)
-            muted = (local_muted if voice else False) or out.muted
-            on = ((audible if voice else False) or out.sounding or chrome) and not muted
-            role = ("내 목소리" if voice and mic_live else "Chrome" if chrome and not out.default
+            lane_state = output_lane(
+                out, voice=voice and mic_live, preview=voice and preview and not cable_muted,
+                chrome=chrome, muted=voice and local_muted)
+            muted, on = lane_state.muted, lane_state.on
+            role = ("최종 듣기" if voice and preview else "내 목소리" if voice and mic_live
+                    else "Chrome" if chrome and not out.default
                     else "기본 출력" if out.default
                     else "내 목소리" if voice else "마이크 장치" if name == partner else "출력")
             status = "음소거" if muted else "재생 중" if on else "대기"
-            routed = (out.default or chrome or (out.sounding and not (voice and mic_live))) and not muted
-            return out, on, f"{role} · {status}", routed
+            return out, on, f"{role} · {status}", lane_state.windows
 
         rows = [(local, True)] + ([(second, False)] if second else [])
         drawn = [lane(name, voice) if name else None for name, voice in rows]
         through = any(d and d[3] and (d[1] or d[0].name in paths.other) for d in drawn)
-        hub_on = through or (paths.local and playing)
+        hub_on = through or direct or (paths.local and playing)
+        self.default_output = default_output
         lane_ys = [yV, yH]
 
         # Windows -> lane 0 joins the voice corridor one track below it; final listen two.
@@ -345,13 +370,14 @@ class Metro(QWidget):
             missing = voice and missing_output
             # Filled with the line that arrives: my voice green, other apps blue; paper when
             # only the device's meter shows sound (an app the map does not trace).
-            arriving = (VOICE if voice and mic_live and not local_muted
+            arriving = (LISTEN if voice and preview and not cable_muted else
+                        VOICE if voice and mic_live and not local_muted
                         else CHROME if routed else TEXT)
             self.stations.append(Station(
                 "earphones" if voice else "second", lane_x, y, out.title, detail, on, arriving,
                 tracks=(3 if preview else 2) if voice else 1, missing=missing, width=listen_x - lane_x - 42 * z,
                 icon=out.listener, peak=out.level if on else 0))
-        if local:
+        if local and not missing_output and local_switch:
             on = mic_live and not local_muted
             self.segments.append(Segment([(split_x, yV), (lane_x, yV)], VOICE, on, "local"))
 
@@ -365,24 +391,30 @@ class Metro(QWidget):
         # ---- Chrome and other apps
         chrome_on = playing or stereo_on
         play = [(chrome_x, yC)]
-        if paths.booster:
+        if paths.booster and playing:
             play.append((boost_x, yC))
-        play += [(hub_x, yC), (hub_x, yH)]
+        # Keep the browser line clear of the Windows label and the cable below.
+        elbow = min(36 * z, (yC - yH) * .45)
+        play += [(hub_x - elbow, yC), (hub_x, yC - elbow), (hub_x, yH)]
         self.segments.insert(0, Segment(play, CHROME, playing))
         self.stations.append(Station(
             "browser", chrome_x, yC, "Chrome",
             "재생 중" if playing else "공유 중" if stereo_on else "대기", chrome_on, CHROME,
             peak=max(chrome_peak, paths.peak), width=boost_x - chrome_x - 24 * z, tracks=2))
-        if paths.booster:
+        if paths.booster and playing:
             self.stations.append(Station("boost", boost_x, yC, paths.booster, "앱별 믹서에서 조절",
                                          True, CHROME, width=X(.38) - boost_x))
         # Sharing leaves Chrome one track below playback, then drops to the virtual mic.
         share_y, fork = yC + track, chrome_x + 64 * z
-        share_on = stereo_on or paths.direct
+        # A Windows session routed to CABLE is independent of our share switch.
+        if direct:
+            self.segments.append(Segment(
+                [(hub_x, yH), (hub_x + elbow, yH + elbow),
+                 (cable_x + elbow, yS - elbow), (cable_x, yS)],
+                CHROME, True, label="직접 재생"))
         self.segments.append(Segment(
             [(chrome_x, share_y), (fork, share_y), (fork + yS - share_y, yS), (cable_x, yS)],
-            CHROME, share_on, "share",
-            "직접 재생" if paths.direct else "공유 중" if stereo_on else ""))
+            CHROME, stereo_on, "share", "공유 중" if stereo_on else ""))
 
         # ---- voice -> virtual mic: down beside the tuner, then 45 degrees into the cable
         reach = cable_x - split_x
@@ -393,7 +425,7 @@ class Metro(QWidget):
         self.segments.append(Segment(path, VOICE, shared, "virtual"))
 
         # ---- the virtual mic and the apps that opened it
-        source_name, value = send_level(virtual_db, shared, share_on)
+        source_name, value = send_level(virtual_db, shared, stereo_on or direct)
         title = "가상 마이크" if cable_available else "VB-CABLE 없음"
         if not cable_available:
             value, source_name = "연결 안 됨", "장치 확인"
@@ -437,18 +469,25 @@ class Metro(QWidget):
         for st in self.stations:
             if st.on:
                 self.active.add(st.key)
-        self._hits()
+        blocked = set()
+        if not cable_available:
+            blocked.update(("virtual", "share", "preview"))
+        if missing_mic:
+            blocked.update(("mic", "tune", "virtual", "local"))
+        self._hits(blocked)
 
-    def _hits(self):
+    def _hits(self, blocked):
         z = self.z
         self.nodes, self.edges = {}, []
         stroker = QPainterPathStroker()
         stroker.setWidth(18 * z)
         stroker.setCapStyle(Qt.PenCapStyle.FlatCap)
         for seg in self.segments:
-            if seg.key:
+            if seg.key and seg.key not in blocked:
                 self.edges.append((seg.key, stroker.createStroke(rounded(seg.points, 16 * z))))
         for st in self.stations:
+            if st.missing:
+                continue
             r = 15 * z
             box = QRectF(st.x - r, st.y - r, 2 * r, 2 * r + (st.tracks - 1) * 11 * z)
             box = box.united(self._label_box(st))
@@ -457,7 +496,11 @@ class Metro(QWidget):
     # --- painting ------------------------------------------------------------------------
     def _fonts(self):
         z = self.z
-        return (theme.font(14 * z, "semibold"), theme.font(12 * z), theme.font(14 * z, "semibold", True))
+        if self._font_scale != z:
+            self._station_fonts = (theme.font(14 * z, "semibold"), theme.font(12 * z),
+                                   theme.font(14 * z, "semibold", True))
+            self._font_scale = z
+        return self._station_fonts
 
     def _label_box(self, st):
         z = self.z
@@ -469,7 +512,7 @@ class Metro(QWidget):
             return QRectF(st.x - 22 * z - st.width, st.y - th - 4 * z, st.width, height)
         if st.side == "below":
             return QRectF(st.x - 14 * z, st.y + 20 * z, st.width, height)
-        lift = th + (th if st.value else 0)
+        lift = th + (th if st.value or st.bypass else 0)
         return QRectF(st.x - 8 * z, st.y - 22 * z - lift, st.width, height + 22 * z)
 
     def paintEvent(self, _event):
@@ -597,10 +640,11 @@ class Metro(QWidget):
         x, y = box.left(), box.top()
         if st.side == "above":
             y = st.y - 22 * z - tf.height() - (QFontMetricsF(number).height() if st.value else 0)
+        if st.bypass:
+            y -= tf.height()
         lines = [(st.title, title_font, TEXT if st.on or not st.missing else RED)]
         if st.value:
             lines.append((st.value, number, st.color if st.on else QUIET))
-        detail_y = None
         for text, font, color in lines:
             p.setFont(font)
             p.setPen(QColor(color))

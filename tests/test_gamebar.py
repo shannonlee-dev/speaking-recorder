@@ -74,13 +74,15 @@ def _desk(calls, live=True):
                            monitor_volume=Level(),
                            cable_button=SimpleNamespace(invoke=lambda: calls.append("cable")))
     app = SimpleNamespace(monitor_on=live, dual=False, state="idle", native_audio=True,
-                          monitor=SimpleNamespace(using_native=False),
+                          monitor=SimpleNamespace(using_native=False, open_outputs=("CABLE Input",)),
                           toggle_destination=lambda _: calls.append("dest"),
                           show_warning=lambda *a: calls.append("warn"))
     cable = SimpleNamespace(capture=True, name="CABLE Output", muted=False, percent=80)
     return SimpleNamespace(app=app, view=view, root=None, cable=object(),
+                           preview=SimpleNamespace(active=False),
                            stereo=SimpleNamespace(active=False, gain=1.0),
-                           endpoints=SimpleNamespace(items={"c": cable}),
+                           endpoints=SimpleNamespace(items={"c": cable, "out": SimpleNamespace(
+                               capture=False, name="CABLE Input", muted=False, percent=100)}),
                            toggle_share=lambda: calls.append("share"),
                            show_map=lambda: calls.append("map"),
                            stop_voice=lambda: calls.append("stop"),
@@ -89,6 +91,27 @@ def _desk(calls, live=True):
 
 @unittest.skipIf(QApplication is None, "PySide6 not installed")
 class QtGameBarPage(QtPage):
+    def test_selected_virtual_output_is_not_a_live_send(self):
+        from speaking_recorder.qtui.gamebar import GameBar
+
+        desk = _desk([])
+        desk.app.monitor.open_outputs = ()
+        bar = GameBar(desk)
+        self.addCleanup(bar.frame.deleteLater)
+        bar.mic.current(1)
+        bar.update()
+        self.assertEqual(bar.voice.property("on"), "false")
+        self.assertEqual(bar.rows[2][0].text(), "제외")
+        desk.app.monitor.open_outputs = ("CABLE Input",)
+        bar.update()
+        self.assertEqual(bar.rows[2][0].text(), "포함")
+        desk.endpoints.items["c"].muted = True
+        bar.update()
+        self.assertEqual(bar.rows[2][0].text(), "제외")
+        desk.endpoints.items.clear()
+        bar.update()
+        self.assertEqual(bar.voice.property("on"), "false")
+
     def test_page_predicts_and_switches_the_voice(self):
         from speaking_recorder.qtui.gamebar import GameBar, saved_settings
 

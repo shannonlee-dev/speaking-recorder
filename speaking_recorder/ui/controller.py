@@ -13,6 +13,7 @@ from ..config import SONG, Mode, load_mix, load_settings, save_mix, save_setting
 from ..core.devices import microphone_choices, output_choices
 from ..core.monitor import Monitor
 from ..core.recorder import Recorder, RecordingResult
+from ..core.routes import is_cable
 from ..core.takes import companions
 from ..qtui.song import LISTEN_OFF, SELF, SongView
 from ..windows import (
@@ -237,9 +238,7 @@ class RecorderApp:
             self.view.mix_box.configure(
                 state="normal" if self.autotune_ready and self.state != "tuning" else "disabled")
 
-    @staticmethod
-    def is_cable(name):
-        return name.casefold().startswith(("cable input", "cable in 16ch", "cable in 16 ch"))
+    is_cable = staticmethod(is_cable)
 
     def update_route(self, enabled):
         names = [name for _, name in self.outputs]

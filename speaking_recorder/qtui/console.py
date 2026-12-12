@@ -5,8 +5,8 @@ from __future__ import annotations
 import os
 import time
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFontMetricsF, QGuiApplication, QIcon, QPainter
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -27,14 +27,15 @@ from ..booster import AudioHost, db_label
 from ..chrome import ChromeCapture
 from ..config import APP_NAME
 from ..core.routes import companion, device_title, is_cable, map_output, routes
-from ..core.routes import outputs as output_devices
 from ..core.stereo import CablePreview, StereoSend, cable_output
 from ..endpoints import Endpoints, set_default
 from ..ui.dialogs import messagebox
+from ..ui.routing import cable_pair, routing
 from . import theme
 from .kit import Combo, pill, set_on
-from .metro import Metro, meter
+from .metro import Metro
 from .song import SELF
+from .stations import Stations
 from .theme import (
     AMBER,
     CHROME,
@@ -42,8 +43,6 @@ from .theme import (
     LINE,
     LISTEN,
     PANEL,
-    QUIET,
-    RED,
     TEXT,
     VIRTUAL,
     VOICE,
@@ -78,98 +77,6 @@ class Readout(QLabel):
         self.setFont(theme.font(13, "semibold", tabular=True))
         self.setFixedWidth(width)
         self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-
-
-class Stations(QWidget):
-    """Every Windows input and output as a station row: name, role, volume and level."""
-
-    ROW = 46
-
-    def __init__(self, on_click):
-        super().__init__()
-        self.rows = []
-        self.hits = []
-        self.on_click = on_click
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMouseTracking(True)
-        self.hover = None
-
-    def set_rows(self, rows):
-        self.rows = list(rows)
-        groups = sum(1 for capture in (True, False) if any(r.capture == capture for r in rows))
-        self.setMinimumHeight(max(80, len(self.rows) * self.ROW + groups * 40 + 8))
-        self.update()
-
-    def mousePressEvent(self, event):
-        y = event.position().y()
-        row = next((r for low, high, r in self.hits if low <= y < high), None)
-        if row is not None:
-            self.on_click(row)
-
-    def mouseMoveEvent(self, event):
-        y = event.position().y()
-        hover = next((i for i, (low, high, _) in enumerate(self.hits) if low <= y < high), None)
-        if hover != self.hover:
-            self.hover = hover
-            self.update()
-
-    def leaveEvent(self, _event):
-        self.hover = None
-        self.update()
-
-    def paintEvent(self, _event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w = self.width()
-        name_font, small = theme.font(13, "medium"), theme.font(12)
-        number = theme.font(12, tabular=True)
-        head = theme.font(12, "semibold")
-        nf, sf = QFontMetricsF(name_font), QFontMetricsF(small)
-        self.hits = []
-        y = 4.0
-        if not self.rows:
-            p.setFont(small)
-            p.setPen(QColor(QUIET))
-            p.drawText(QRectF(0, y, w, 24), Qt.AlignmentFlag.AlignLeft, "장치 정보를 읽을 수 없습니다.")
-            return
-        for capture, title, color in ((True, "입력", VOICE), (False, "출력", CHROME)):
-            group = sorted((d for d in self.rows if d.capture == capture),
-                           key=lambda d: (not d.default, not d.comms, d.name))
-            if not group:
-                continue
-            y += 10
-            p.setFont(head)
-            p.setPen(QColor(color))
-            p.drawText(QRectF(0, y, w, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                       f"{title}  {len(group)}")
-            y += 26
-            for row in group:
-                top = y
-                if self.hover == len(self.hits):
-                    p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(QColor(theme.RAISED))
-                    p.drawRoundedRect(QRectF(-6, top - 4, w + 12, self.ROW - 2), 8, 8)
-                role = " · ".join(r for r, on in (("기본", row.default), ("통신", row.comms)) if on)
-                value = "음소거" if row.muted else ("—" if row.percent is None else f"{row.percent}%")
-                p.setFont(number)
-                vw = QFontMetricsF(number).horizontalAdvance(value)
-                p.setPen(QColor(RED if row.muted else QUIET))
-                p.drawText(QRectF(w - vw, y, vw, 20), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, value)
-                rw = sf.horizontalAdvance(role) + (10 if role else 0)
-                p.setFont(small)
-                p.setPen(QColor(color))
-                p.drawText(QRectF(w - vw - 12 - rw, y, rw, 20),
-                           Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, role)
-                p.setFont(name_font)
-                p.setPen(QColor(TEXT))
-                room = w - vw - rw - 22
-                p.drawText(QRectF(0, y, room, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                           nf.elidedText(device_title(row) if hasattr(row, "hardware") else row.name,
-                                         Qt.TextElideMode.ElideRight, room))
-                meter(p, 0, y + 26, w, row.level, color, 1.0)
-                y += self.ROW
-                self.hits.append((top - 4, y - 4, row))
-        p.end()
 
 
 class Sheet(QDialog):
@@ -262,7 +169,6 @@ class Console:
         self.stack.addWidget(studio)
         root.setCentralWidget(shell)
         self.show_map()
-        self.render()
         self._place(1840, 940)
         root.bind("<Control-Shift-X>", lambda _: self.stop_all())
         root.on_destroy(self.close)
@@ -501,9 +407,6 @@ class Console:
         self.video.update()
         self.refresh_at = 0
 
-    def hide_video(self):
-        pass
-
     def show_mixer(self):
         if not self.host:
             self.app.show_warning("앱별 믹서", "Windows 오디오 엔진이 필요합니다.")
@@ -526,6 +429,7 @@ class Console:
         self.hide_mixer()
         self.stack.setCurrentWidget(self.home)
         self._tab("map")
+        self.render()
 
     def show_studio(self):
         self.stop_preview()
@@ -586,7 +490,7 @@ class Console:
         app = self.app
         if key.startswith("win"):
             self.route_windows(int(key[3:]))
-        if key == "mic":
+        elif key == "mic":
             self.toggle_voice()
         elif key == "tune":
             if app.monitor_on:  # the mic stays on either way
@@ -820,23 +724,34 @@ class Console:
                 self.scan()
             if self.endpoints:
                 self.endpoints.sample()
+            devices = self.endpoints.items.values() if self.endpoints else ()
+            source, sink = cable_pair(devices)
+            disconnected = self.cable is None or source is None or sink is None
             if self.preview.active:
-                devices = list(self.endpoints.items.values())
-                if (not self.preview.stream.active
-                        or not any(d.capture and d.name.lower().startswith("cable output") for d in devices)
+                if (disconnected or not self.preview.stream.active
                         or not any(not d.capture and d.name == self.preview.target for d in devices)):
                     self.stop_preview(restore=False)
                     self.app.show_warning("최종 입력 듣기 중지", "가상 마이크와 출력 장치 연결을 확인하세요.")
+                elif self.app.monitor_on and any(
+                        not is_cable(n) and n != self.preview.target
+                        for n in self.app.monitor.open_outputs):
+                    self.stop_preview(restore=False)
                 elif self.app.dual and self.app.monitor_on:
                     self.stop_preview(restore=False)
-            if self.stereo.active and (not self.stereo.healthy() or self.cable is None):
+            if self.stereo.active and (disconnected or not self.stereo.healthy()):
                 self.stereo.stop()
                 self.app.update_buttons()
                 self.app.show_warning("공유 중단", "Chrome 창과 가상 마이크 연결을 확인하세요.")
             self.render()
         except OSError as exc:
+            self.stop_preview(restore=False)
             self.stereo.stop()
+            self.cable = None
+            if self.endpoints:
+                self.endpoints.close()
+                self.endpoints = None
             self.app.update_buttons()
+            self.render()
             self.summary.setText(f"장치 확인 필요  ·  {exc}")
             polish(self.summary, tone="red")
         finally:
@@ -858,25 +773,30 @@ class Console:
     # --- every tick ----------------------------------------------------------------------------
     def render(self):
         app, v = self.app, self.view
-        live, sharing = app.monitor_on, self.stereo.active
+        snapshot = routing(self)
+        opened = snapshot.live
+        live, sharing = bool(opened.local or opened.voice), opened.chrome
         enabled = app.state == "idle"
-        virtual = app.dual or app.is_cable(v.monitor_output.get())
-        audible = live and v.monitor_volume.get() > 0
-        music = sharing and self.stereo.gain > 0
+        music = snapshot.music
         sent = []
-        if audible and virtual:
+        if snapshot.voice:
             sent.append("목소리")
         if music:
             sent.append("Chrome")
         if sent:
-            status = ("듣기 + 송출 중" if audible and (app.dual or not virtual) else "가상 마이크 송출 중")
+            status = ("듣기 + 송출 중" if snapshot.local else "가상 마이크 송출 중")
             status += "  ·  " + " + ".join(sent)
         elif live or sharing:
-            status = "내 출력 장치로 듣는 중" if audible else "음량 0%  ·  출력 없음"
+            status = "내 출력 장치로 듣는 중" if snapshot.local else "음소거 또는 음량 0%  ·  출력 없음"
+        elif app.monitor_on or self.stereo.active:
+            status = "출력 경로 확인 필요"
         else:
             status = "마이크·공유 꺼짐"
-        if self.preview.active:
-            status += "  ·  최종 입력 듣는 중"
+        if sent and snapshot.cable_muted:
+            status += "  ·  가상 마이크 음소거"
+        if opened.preview:
+            muted = snapshot.cable_muted or snapshot.devices[opened.preview].muted
+            status += "  ·  최종 듣기 음소거" if muted else "  ·  최종 입력 듣는 중"
         if app.state == "recording":
             status += "   /   녹음 중 " + v.timer.get()
         elif sharing and self.on_page(v.body):
@@ -887,21 +807,29 @@ class Console:
         tone = "red" if app.state == "recording" else "virtual" if sent else "quiet"
         if self.summary.property("tone") != tone:
             polish(self.summary, tone=tone)
-        busy = live or sharing or self.preview.active
+        busy = app.monitor_on or self.stereo.active or self.preview.active
         if self.stop_button.property("danger") != ("true" if busy else "false"):
             polish(self.stop_button, danger=busy)
         if self.video and self.on_page(self.video.frame):
-            self.video.update()
+            self.video.update(snapshot)
         if self.host and self.host.mixer and self.app_mixer:
             self.app_mixer.update()
         if not self.on_page(self.home):
             return
-        for dest, source in ((self.mic, v.mic),):
-            if tuple(dest["values"]) != tuple(source["values"]):
-                dest.configure(values=source["values"])
-            if dest.get() != source.get():
-                dest.set(source.get())
-            dest.configure(state=source["state"])
+        self._render_controls(snapshot, enabled)
+        self._render_map(snapshot, sent)
+
+    def _render_controls(self, snapshot, enabled):
+        app, v = self.app, self.view
+        opened = snapshot.live
+        live, sharing = bool(opened.local or opened.voice), opened.chrome
+        virtual = app.dual or app.is_cable(v.monitor_output.get())
+        dest, source = self.mic, v.mic
+        if tuple(dest["values"]) != tuple(source["values"]):
+            dest.configure(values=source["values"])
+        if dest.get() != source.get():
+            dest.set(source.get())
+        dest.configure(state=source["state"])
         earphones = [name for _, name in app.outputs if not app.is_cable(name)]
         if list(self.output["values"]) != earphones:
             self.output.configure(values=earphones)
@@ -913,27 +841,20 @@ class Console:
             self.mic_gain.blockSignals(True)
             self.mic_gain.set(v.monitor_volume.get())
             self.mic_gain.blockSignals(False)
-        self.mic_gain.readout.setText(db_label(app.monitor.output_db()).removesuffix(" dBFS") + " dB"
-                                      if live and app.monitor.output_db() is not None and app.monitor.output_db() > -100
-                                      else db_label(app.monitor.output_db()) if live else "꺼짐")
-        chrome_db = self.stereo.level.db if sharing else None
-        self.chrome_gain.readout.setText(
-            (db_label(chrome_db).removesuffix(" dBFS") + " dB" if chrome_db is not None and chrome_db > -100
-             else db_label(chrome_db)) if sharing else "꺼짐")
+        self.mic_gain.readout.setText(meter_text(app.monitor.output_db()) if live else "꺼짐")
+        self.chrome_gain.readout.setText(meter_text(self.stereo.level.db) if sharing else "꺼짐")
         polish_tone(self.mic_gain.readout, "voice" if live else "quiet")
         polish_tone(self.chrome_gain.readout, "chrome" if sharing else "quiet")
-        self.voice.setText("마이크 끄기" if live else "마이크 켜기")
-        self.share.setText("공유 끄기" if sharing else "공유 켜기")
+        self.voice.setText("마이크 끄기" if app.monitor_on else "마이크 켜기")
+        self.share.setText("공유 끄기" if self.stereo.active else "공유 켜기")
         rows = list(self.endpoints.items.values()) if self.endpoints else []
         self.update_default(rows)
-        cable = next((d for d in rows if d.capture and d.name.lower().startswith("cable output")), None)
-        available = self.cable is not None and cable is not None
-        set_on(self.voice, live, live or (enabled and bool(app.outputs)))
-        set_on(self.share, sharing, sharing or (enabled and available))
-        # Filled only while the voice is sent there; chosen but idle is an outline.
+        available = snapshot.available
+        set_on(self.voice, live, app.monitor_on or (enabled and bool(app.outputs)))
+        set_on(self.share, sharing, self.stereo.active or (enabled and available))
         to_local = bool(app.outputs) and (app.dual or not virtual)
-        set_on(self.local, to_local and live, enabled and v.local_index is not None)
-        set_on(self.virtual, virtual and live, enabled and v.cable_index is not None)
+        set_on(self.local, bool(opened.local), enabled and v.local_index is not None)
+        set_on(self.virtual, opened.voice, enabled and available and v.cable_index is not None)
         picked(self.local, to_local and not live)
         picked(self.virtual, virtual and not live)
         self.refresh.setEnabled(enabled)
@@ -949,17 +870,24 @@ class Console:
         polish_tone(self.notice, "amber" if not available or not app.native_audio else "quiet")
         self.voice_info.setText(v.monitor_status.get() if live else
                                 "마이크를 켜면 선택한 곳으로 보냅니다. 녹음실에서 음정 효과를 바꿀 수 있어요.")
+
+    def _render_map(self, snapshot, sent):
+        app, v = self.app, self.view
+        opened = snapshot.live
+        live = bool(opened.local or opened.voice)
+        cable, available = snapshot.cable, snapshot.available
+        rows = list(self.endpoints.items.values()) if self.endpoints else []
         if app.clip_until > time.monotonic():
             hint = "마이크 입력이 너무 큽니다. 마이크 또는 오디오 인터페이스의 음량을 낮추세요."
         elif app.state == "recording":
             hint = "녹음 중입니다. 녹음실에서 저장하거나 Ctrl+S를 누르세요."
         elif not app.devices:
             hint = "사용할 마이크가 없습니다. 연결한 뒤 새로고침하세요."
-        elif cable and (cable.muted or not cable.percent) and sent:
+        elif snapshot.cable_muted and sent:
             hint = "Windows에서 CABLE Output의 음소거와 입력 음량을 확인하세요."
         elif self.host and self.host.state.get("Error") and not self.host.worker.is_alive():
             hint = self.host.state["Error"]
-        elif sent or virtual:
+        elif sent or app.dual or app.is_cable(v.monitor_output.get()):
             hint = "받는 앱의 입력을 CABLE Output으로 고르세요." + (
                 "   현재 기본 통신 마이크입니다." if cable and cable.comms else "")
         else:
@@ -974,18 +902,15 @@ class Console:
         selected = local.split(" (마이크와 같은 장치)")[0].removesuffix(" (기본)")
         mic = v.mic.get().removesuffix(" (기본)")
         items = self.endpoints.items if self.endpoints else {}
-        outputs = [d.name for d in rows if not d.capture]
-        default = next((d.name for d in rows if d.default and not d.capture), "")
+        devices = snapshot.devices
+        default = next((d.name for d in devices.values() if d.default), "")
         state = self.host.state if self.host else {}
-        monitoring = live and (app.dual or not virtual)
-        local_name = map_output(state, selected, outputs, default, monitoring) if self.endpoints else selected
-        if self.preview.active:
-            local_name = self.preview.target
-        devices = output_devices(rows)
-        missing_output = bool(self.endpoints and selected and selected not in outputs)
+        local_name = opened.preview or map_output(
+            state, opened.local or selected, devices, default, bool(opened.local))
+        missing_output = bool(self.endpoints and selected and selected not in devices)
         self.node_devices.clear()
-        cable_target = None
-        for key, d in items.items():
+        cable_target = snapshot.sink.key if snapshot.sink else None
+        for d in items.values():
             if d.capture:
                 if mic and d.name.startswith(mic):
                     self.node_devices["mic"] = d
@@ -993,18 +918,18 @@ class Console:
                     self.node_devices["virtual"] = d
             elif d.name == local_name:
                 self.node_devices["local"] = d
-            elif d.name.lower().startswith("cable input"):
-                cable_target = key
         levels = {}
         if self.host:
             self.host.targets = None, cable_target
-            state = self.host.state
             if state.get("targets") == self.host.targets:
                 levels = state
         self.preview_button.setText("최종 듣기 끄기" if self.preview.active else "최종 입력 듣기")
-        set_on(self.preview_button, self.preview.active,
-               self.preview.active or (enabled and available and "local" in self.node_devices))
-        self.paths = routes(state, local_name)
+        set_on(self.preview_button, bool(opened.preview),
+               self.preview.active or (app.state == "idle" and available and "local" in self.node_devices))
+        destinations = set(devices)
+        if available:
+            destinations.add(snapshot.sink.name)
+        self.paths = routes(state, local_name, available=destinations)
         self.local.setText("출력 분리됨" if missing_output else "내 출력 장치")
         if missing_output:
             self.local.setEnabled(False)
@@ -1013,7 +938,7 @@ class Console:
             explain = "Chrome이 가상 마이크로 직접 재생 중입니다. 공유를 꺼도 소리가 들어갈 수 있어요."
         elif self.paths.other and not self.paths.local:
             explain = "Chrome 재생 장치    " + " · ".join(self.paths.other)
-        if self.preview.active:
+        if opened.preview:
             explain = "CABLE Output을 그대로 듣는 중입니다. Chrome 원래 소리도 함께 들릴 수 있어요."
         self.explain.setText(explain)
         warn = app.clip_until > time.monotonic() or missing_output
@@ -1025,33 +950,36 @@ class Console:
         missing_mic = bool(self.endpoints and mic and mic == getattr(self, "mic_seen", None)
                            and "mic" not in self.node_devices)
         mic_row = self.node_devices.get("mic")
-        self.diagram.draw(device_title(mic_row) if mic_row else mic,
-                          local_name,
-                          audible, virtual, music,
-                          v.level if live else 0, self.stereo.peak, cable.level if cable else 0,
-                          available, effect, app.monitor.input_db() if live else None,
-                          levels.get("Cable"),
-                          self.node_devices["local"].level if "local" in self.node_devices else 0,
-                          self.paths, app.dual,
-                          "local" in self.node_devices and (self.node_devices["local"].muted or
-                                                            self.node_devices["local"].percent == 0),
-                          bool(cable and (cable.muted or cable.percent == 0)),
-                          app.monitor.peak_db() if live else None, live,
-                          missing_mic=missing_mic,
-                          missing_output=missing_output, preview=self.preview.active,
-                          tuned=bool(app.autotune_level), default_output=default,
-                          devices=devices, partner=companion(mic_row, devices))
+        local_device = devices.get(local_name)
+        self.diagram.draw(
+            mic=device_title(mic_row) if mic_row else mic, local=local_name,
+            voice_on=snapshot.audible, virtual=opened.voice, stereo_on=snapshot.music,
+            voice_peak=v.level if live else 0, chrome_peak=self.stereo.peak,
+            cable_peak=cable.level if cable else 0, cable_available=available, effect=effect,
+            input_db=app.monitor.input_db() if live else None, virtual_db=levels.get("Cable"),
+            local_peak=local_device.level if local_device else 0, paths=self.paths,
+            dual=bool(opened.local and opened.voice),
+            local_muted=bool(local_device and local_device.muted), cable_muted=snapshot.cable_muted,
+            peak_db=app.monitor.peak_db() if live else None, mic_open=live,
+            missing_mic=missing_mic, missing_output=missing_output and not local_name,
+            preview=bool(opened.preview), tuned=bool(app.autotune_level), default_output=default,
+            devices=devices, partner=companion(mic_row, devices),
+            local_switch=local_name == (opened.local or selected))
         self.stations.set_rows(rows)
         # One source of truth: the legend says what the map draws.
         self._legend(bool(self.diagram.running(VOICE)), bool(self.diagram.running(CHROME)),
                      "virtual" in self.diagram.active)
 
     def _legend(self, voice, chrome, cable):
-        for letter, running in (("V", voice), ("C", chrome), ("M", cable), ("L", self.preview.active)):
+        for letter, running in (("V", voice), ("C", chrome), ("M", cable), ("L", self.diagram.segment("preview") is not None)):
             widget = self.legend[letter]
             widget.setText("운행 중" if running else "운행 중지")
             polish_tone(widget, {"V": "voice", "C": "chrome", "M": "virtual", "L": "listen"}[letter]
                         if running else "quiet")
+
+
+def meter_text(db):
+    return db_label(db).replace(" dBFS", " dB")
 
 
 def picked(button, on):

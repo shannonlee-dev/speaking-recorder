@@ -1,4 +1,3 @@
-import gc
 import struct
 import sys
 import unittest
@@ -82,20 +81,25 @@ class StereoTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == "win32", "Windows audio APIs")
 class ConsoleTests(unittest.TestCase):
-    def setUp(self):
-        # Registered first, so it runs after each test's root.destroy cleanup: collect the
-        # Tk cycles on the main thread before a later test's worker thread triggers GC
-        # (Tcl_AsyncDelete aborts the run otherwise). Same reason as GuiTests.destroy.
-        self.addCleanup(gc.collect)
+    def test_missing_playback_endpoint_stops_preview_and_share(self):
+        from types import SimpleNamespace
 
+        from speaking_recorder.qtui.console import Console
 
-
-
-
-
-
-
-
+        desk = Mock(closed=False, refresh_at=float("inf"), cable=1)
+        desk.preview.active = desk.preview.stream.active = True
+        desk.preview.target = "Phones"
+        desk.stereo.active = True
+        desk.stereo.healthy.return_value = True
+        desk.app.dual = False
+        desk.endpoints.items = {
+            "source": SimpleNamespace(name="CABLE Output", capture=True),
+            "phones": SimpleNamespace(name="Phones", capture=False),
+        }
+        Console.tick(desk)
+        desk.stop_preview.assert_called_once_with(restore=False)
+        desk.stereo.stop.assert_called_once()
+        desk.render.assert_called_once()
 
     def test_device_changes_only_on_apply_and_detached_device_is_rejected(self):
         from unittest.mock import patch

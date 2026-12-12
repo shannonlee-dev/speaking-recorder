@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ..core.gamebar import preview
+from ..ui.routing import routing
 from . import theme
 from .app_mixer import Text, badge, type_css
 from .kit import Combo, pill, set_on
@@ -48,11 +49,6 @@ def saved_settings():
             return flag(key, "AudioCaptureEnabled"), flag(key, "MicrophoneCaptureEnabled")
     except OSError:
         return "미확인", "미확인"
-
-
-def _level(control):
-    """A volume the view holds as a Tk-style variable (get) or a Qt slider (value)."""
-    return control.get() if hasattr(control, "get") else control.value()
 
 
 def _press(button):
@@ -238,7 +234,7 @@ class GameBar:
 
     def toggle_voice(self):
         app, v = self.desk.app, self.desk.view
-        if app.monitor_on and (app.dual or v.monitor_output.current() == v.cable_index):
+        if routing(self.desk).live.voice:
             if app.dual and app.state == "idle":
                 app.toggle_destination(True)
                 return
@@ -253,7 +249,7 @@ class GameBar:
             if v.monitor_output.current() == v.cable_index:
                 self.desk.toggle_voice()
 
-    def update(self):
+    def update(self, snapshot=None):
         desk, v, app = self.desk, self.desk.view, self.desk.app
         all_audio = self.mode.current() == 1
         silent = self.mode.current() == 2
@@ -261,12 +257,11 @@ class GameBar:
         self.chat.configure(state="disabled" if silent else "readonly")
         mic = ("off", "cable", "raw")[self.mic.current()]
         chat = ("unknown", "same", "separate", "browser")[self.chat.current()]
-        virtual = v.monitor_output.current() == v.cable_index
-        live = app.monitor_on and (virtual or app.dual)
-        level = _level(v.monitor_volume)
-        voice = live and level > 0
-        chrome = desk.stereo.active and desk.stereo.gain > 0
-        local = app.monitor_on and not virtual and level > 0
+        snapshot = snapshot or routing(desk)
+        live = snapshot.live.voice
+        voice = snapshot.voice and not snapshot.cable_muted
+        chrome = snapshot.music and not snapshot.cable_muted
+        local = snapshot.local
         idle = app.state == "idle"
         voice_text = "내 목소리 보내기 중지" if live else "내 목소리 보내기"
         chrome_text = "Chrome 보내기 중지" if desk.stereo.active else "Chrome 보내기"
@@ -274,9 +269,9 @@ class GameBar:
             self.voice.setText(voice_text)
         if self.chrome.text() != chrome_text:
             self.chrome.setText(chrome_text)
-        set_on(self.voice, live, live or (idle and v.cable_index is not None), role="voice")
-        set_on(self.chrome, desk.stereo.active, desk.stereo.active or (
-            idle and desk.cable is not None and app.native_audio), role="chrome")
+        set_on(self.voice, live, live or (idle and snapshot.available and v.cable_index is not None), role="voice")
+        set_on(self.chrome, snapshot.live.chrome, desk.stereo.active or (
+            idle and snapshot.available and app.native_audio), role="chrome")
         result = preview(all_audio, mic, voice, chrome, chat, local, silent)
         for (state, reason), (label, detail) in zip(self.rows, result, strict=True):
             self._tag(state, label)
@@ -288,10 +283,7 @@ class GameBar:
             guide = "Game Bar에서 확인    녹음할 오디오 없음 · 마이크 끔"
             note = "무음 녹화와 별개로 가상 마이크 송출은 계속됩니다."
         elif mic == "cable":
-            cable = next((d for d in desk.endpoints.items.values()
-                          if d.capture and d.name.lower().startswith("cable output")),
-                         None) if desk.endpoints else None
-            if cable is None or cable.muted or cable.percent == 0:
+            if not snapshot.available or snapshot.cable_muted:
                 note = "CABLE Output의 연결·음소거·음량을 먼저 확인하세요."
             elif not (voice or chrome):
                 note = "현재 가상 마이크로 보내는 소리가 없습니다."
