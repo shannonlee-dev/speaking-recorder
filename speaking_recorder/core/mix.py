@@ -5,7 +5,7 @@ LATENCY_MS and by the singer's own sync nudge. The timeline (48 kHz) starts with
 track starts first.
 
 Sample math runs in audioop's C loops on 16-bit PCM, mixed in 32-bit with 12 dB of
-headroom (no NumPy: it would double the one-file EXE and its start-up time).
+headroom. Export uses a single gain across all chunks.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ EXPORT_PEAK = 0.98  # an export that would clip is turned down to this peak
 _BIN = 256  # frames per waveform bin
 _HEADROOM = 4  # 32-bit mixing scale: tracks enter at 1/4, so two at 200% cannot wrap
 _FULL = 2**31
-_CHUNK = RATE * 10  # export in 10 s pieces
+_CHUNK = RATE  # bound export scratch buffers to one second
 
 
 @dataclass
@@ -143,6 +143,7 @@ class Mix:
     def _mix32(self, start: int, frames: int) -> bytes:
         """Stereo 32-bit mix at 1/_HEADROOM scale for timeline frames [start, start+frames)."""
         out = bytearray(frames * 8)
+        has_audio = False
         voice_gain, mr_gain = self.settings.gains()
         mr_at, voice_at = self.starts()
         for gain, pcm, frame_bytes, at in ((mr_gain, self.mr, 4, mr_at),
@@ -156,7 +157,10 @@ class Mix:
                 piece = audioop.tostereo(piece, 2, 1, 1)
             piece = audioop.mul(audioop.lin2lin(piece, 2, 4), 4, gain / _HEADROOM)
             offset, end = (low - start) * 8, (high - start) * 8
-            out[offset:end] = audioop.add(bytes(out[offset:end]), piece, 4)
+            if has_audio:
+                piece = audioop.add(memoryview(out)[offset:end], piece, 4)
+            out[offset:end] = piece
+            has_audio = True
         return bytes(out)
 
     def render(self, start: int, frames: int) -> bytes:
@@ -206,7 +210,7 @@ class Mix:
                     pcm = audioop.lin2lin(audioop.mul(self._mix32(*piece), 4, factor), 4, 2)
                     if sys.byteorder == "big":
                         pcm = audioop.byteswap(pcm, 2)
-                    out.writeframes(pcm)
+                    out.writeframesraw(pcm)
             temporary.replace(destination)
         except BaseException:
             temporary.unlink(missing_ok=True)

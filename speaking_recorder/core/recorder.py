@@ -135,6 +135,7 @@ class Recorder:
         self.events: queue.Queue = queue.Queue()
         self.thread: threading.Thread | None = None
         self.stop_requested = threading.Event()
+        self._blocks: queue.Queue[bytes | None] | None = None
         self._peak = 0  # highest |sample| since take_peak(); written by the audio callback
         self._peak_lock = threading.Lock()
 
@@ -160,9 +161,16 @@ class Recorder:
     def stop(self) -> None:
         """Request stop; wait for the finished event before consuming the file."""
         self.stop_requested.set()
+        # Wake a waiting writer. A nonempty queue already wakes it.
+        blocks = self._blocks
+        if blocks is not None and blocks.empty():
+            try:
+                blocks.put_nowait(None)
+            except queue.Full:
+                pass
 
     def _run(self, folder: Path, device: int, backing_source=None) -> None:
-        blocks: queue.Queue[bytes] = queue.Queue(maxsize=256)
+        blocks = self._blocks = queue.Queue(maxsize=256)
         callback_fault = threading.Event()
         fault_message = ""
         last_callback = time.monotonic()
@@ -269,6 +277,8 @@ class Recorder:
                         data = blocks.get(timeout=0.1)
                     except queue.Empty:
                         continue
+                    if data is None:
+                        break
                     try:
                         sink.write(data)
                         if time.monotonic() - checkpoint_at >= 1:
@@ -280,6 +290,7 @@ class Recorder:
         except Exception as exc:
             errors.append(str(exc))
         finally:
+            self._blocks = None
             # 콜백을 먼저 정지한 뒤 큐를 비워 종료 직전 음성까지 저장한다.
             if stream is not None:
                 for action in (stream.stop, stream.close):
@@ -305,7 +316,8 @@ class Recorder:
                                 data = blocks.get_nowait()
                             except queue.Empty:
                                 break
-                            sink.write(data)
+                            if data is not None:
+                                sink.write(data)
                     except Exception as exc:
                         errors.append(f"버퍼 저장 실패: {exc}")
                 try:

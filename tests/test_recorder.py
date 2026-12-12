@@ -107,6 +107,34 @@ class RecorderTests(unittest.TestCase):
         self.assertFalse(recorder.thread.is_alive())
         return result
 
+    def test_stop_wakes_waiting_writer_and_preserves_last_callback(self):
+        import queue
+        import threading
+        from unittest.mock import patch
+
+        waiting = threading.Event()
+
+        class Blocks(queue.Queue):
+            def get(self, block=True, timeout=None):
+                if block and self.empty():
+                    waiting.set()
+                    return super().get(timeout=3)
+                return super().get(block, timeout)
+
+        recorder = Recorder(FakeAudio(chunks=[]))
+        with patch("speaking_recorder.core.recorder.queue.Queue", Blocks):
+            recorder.start(self.root, 0)
+            self.wait_event(recorder, "started")
+            self.assertTrue(waiting.wait(2))
+            recorder.stop()
+            recorder.thread.join(1)
+            woke = not recorder.thread.is_alive()
+            result = self.wait_event(recorder, "finished")
+        self.assertTrue(woke, "stop must wake the writer without a queue timeout")
+        self.assertTrue(result.playable)
+        with wave.open(str(result.path), "rb") as audio:
+            self.assertEqual(audio.readframes(2), b"\xde\x00")
+
     def test_unique_names_never_overwrite_and_use_start_date(self):
         stamp = datetime(2026, 11, 15, 23, 59, 59)
         paths = []

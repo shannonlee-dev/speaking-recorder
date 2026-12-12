@@ -117,6 +117,12 @@ class MixTests(unittest.TestCase):
         self.assertAlmostEqual(peak / 32768, mixing.EXPORT_PEAK, places=3)
         self.assertFalse((self.folder / "mix.wav.part").exists())
 
+    def test_export_is_sample_exact_across_chunk_boundaries(self):
+        mix = Mix(make_take(self.folder, voice_frames=RATE + 1, mr_frames=2 * RATE + 5))
+        path = mix.export(self.folder / "out.wav")
+        with wave.open(str(path), "rb") as audio:
+            self.assertEqual(audio.readframes(audio.getnframes()), mix.render(0, mix.length()))
+
     def test_quiet_mix_is_exported_as_is(self):
         mix = Mix(make_take(self.folder))
         with wave.open(str(mix.export(self.folder / "mix.wav")), "rb") as audio:
