@@ -1,4 +1,4 @@
-"""ctypes binding of ta_tune.dll (vocal-tune-engine, C ABI version 9).
+"""ctypes binding of ta_tune.dll (vocal-tune-engine, C ABI version 13).
 
 The DLL holds every tune engine, the low-latency WASAPI monitor and the backing-track
 capture. AutoTune tunes one stream (live fallback or a saved take); NativeMonitor runs the
@@ -26,7 +26,7 @@ PRESETS = {
     (VER2, ON): dict(retune_ms=35.0, humanize=30.0, flex=30.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
     (VER2, MAX): dict(retune_ms=20.0, humanize=20.0, flex=20.0, hysteresis_cents=12.0, eps=0.10, ignore_vibrato=1),
 }
-DLL_VERSION = 11
+DLL_VERSION = 13
 
 
 _lib = None  # the loaded DLL, once
@@ -62,9 +62,13 @@ def _load():
         if lib.ta_version() != DLL_VERSION:
             raise OSError("하드튠 엔진 버전이 맞지 않습니다.")
         _bind(lib)
+        lib.ta_monitor_input_rms.restype = ctypes.c_float
+        lib.ta_monitor_output_rms.restype = ctypes.c_float
+        lib.ta_monitor_start_dual.argtypes = [ctypes.c_char_p, *lib.ta_monitor_start.argtypes]
         lib.ta_set_level.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         lib.ta_set_level_hint.argtypes = [ctypes.c_void_p, ctypes.c_float]
         lib.ta_loopback_start.argtypes = [ctypes.c_char_p, ctypes.c_int32]
+        lib.ta_loopback_start_process.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_int32]
         lib.ta_loopback_start_time.restype = ctypes.c_double
         lib.ta_loopback_read.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         lib.ta_loopback_dropped.restype = ctypes.c_uint64
@@ -211,12 +215,19 @@ class NativeMonitor:
         self._mix = 0
 
     def start(self, input_name: str, output_name: str) -> None:
+        self._start(self._lib.ta_monitor_start, input_name, output_name)
+
+    def start_dual(self, input_name, output_name, mirror_name):
+        self._start(self._lib.ta_monitor_start_dual, input_name, output_name, mirror_name)
+
+    def _start(self, start, *names):
         self.stop()
+        encoded = [name.encode() for name in names]
         error = ctypes.create_string_buffer(1024)
         failures = []
         # Exclusive input gives 3 ms buffers; it fails if another app holds the mic.
         for exclusive in (1, 0):
-            if self._lib.ta_monitor_start(input_name.encode(), output_name.encode(), exclusive, error, 1024):
+            if start(*encoded, exclusive, error, 1024):
                 self.running = True
                 self._out_of_key = self._mix = 0
                 self.exclusive_input = bool(self.info().input_exclusive)
@@ -251,6 +262,12 @@ class NativeMonitor:
 
     def key(self) -> int:
         return int(self._lib.ta_monitor_key())
+
+    def input_rms(self):
+        return float(self._lib.ta_monitor_input_rms())
+
+    def output_rms(self):
+        return float(self._lib.ta_monitor_output_rms())
 
     def peak(self) -> float:
         return float(self._lib.ta_monitor_peak())
@@ -382,6 +399,12 @@ class LoopbackCapture:
         error = ctypes.create_string_buffer(512)
         if not self._lib.ta_loopback_start(error, 512):
             raise OSError(error.value.decode(errors="replace") or "MR 녹음을 시작할 수 없습니다.")
+        self.start_time = float(self._lib.ta_loopback_start_time())
+
+    def start_process(self, pid: int) -> None:
+        error = ctypes.create_string_buffer(512)
+        if not self._lib.ta_loopback_start_process(pid, error, 512):
+            raise OSError(error.value.decode(errors="replace") or "앱 소리를 열 수 없습니다.")
         self.start_time = float(self._lib.ta_loopback_start_time())
 
     def read(self, max_frames: int = 9600) -> bytes:

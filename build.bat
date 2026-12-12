@@ -16,17 +16,20 @@ set "SPEAKING_PYTHON=.venv-win\Scripts\python.exe"
 if not "%errorlevel%"=="0" goto failed
 "%SPEAKING_PYTHON%" -m unittest discover -s tests -v
 if not "%errorlevel%"=="0" goto failed
-"%SPEAKING_PYTHON%" -m PyInstaller --noconfirm --clean Speaking_Recorder.spec
+if not defined VOLUME_BOOSTER_ROOT set "VOLUME_BOOSTER_ROOT=%USERPROFILE%\__dev\volume-booster"
+dotnet publish "%VOLUME_BOOSTER_ROOT%\src\VolumeBooster.ConsoleHost" -c Release -r win-x64 --self-contained false -o "%VOLUME_BOOSTER_ROOT%\publish\console"
+if errorlevel 1 goto failed
+"%SPEAKING_PYTHON%" -m PyInstaller --noconfirm --clean AudioTower.spec
 if not "%errorlevel%"=="0" goto failed
-if not exist "dist\Speaking_Recorder.exe" goto failed
+if not exist "dist\AudioTower.exe" goto failed
 "%SPEAKING_PYTHON%" scripts\package_release.py
 if errorlevel 1 goto failed
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install-shortcut.ps1" -ExecutablePath "%~dp0dist\Speaking_Recorder.exe"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install-shortcut.ps1" -ExecutablePath "%~dp0dist\AudioTower.exe"
 if errorlevel 1 goto shortcut_error
 echo.
-echo Build succeeded: %~dp0dist\Speaking_Recorder.exe
-echo Installed app and desktop shortcut: Speaking Recorder
+echo Build succeeded: %~dp0dist\AudioTower.exe
+echo Installed app and desktop shortcut: Audio Tower
 popd
 if /i not "%~1"=="--no-pause" pause
 exit /b 0

@@ -8,9 +8,12 @@ recorder uses MME, by finding the same microphone under the WASAPI host.
 from __future__ import annotations
 
 import threading
+import time
+from collections import deque
 from array import array
 
 from .devices import LOW_LATENCY_HOST, monitor_input
+from .levels import PcmLevel, dbfs
 
 # Voiced level a PortAudio-fallback mode3 tuner assumes at start: the chain's AutoLevel target.
 FALLBACK_LEVEL_HINT_DBFS = -18.0
@@ -43,6 +46,9 @@ class Monitor:
         self.using_native = False
         self._timeouts = 0
         self.stream = None
+        self.input_level = PcmLevel()
+        self.recent_peaks = deque()
+        self.output_level = PcmLevel()
         self._gain = 1.0
         self.rate = 0
         self.autotune = 0  # tune.OFF / ON / MAX
@@ -126,29 +132,61 @@ class Monitor:
             return NativeCaptureAudio(base, self.native)
         return None
 
+    def input_db(self):
+        if self.using_native:
+            return dbfs(self.native.input_rms())
+        return self.input_level.db
+
+    def peak_db(self):
+        return dbfs(max((p for _, p in self.recent_peaks), default=0))
+
+    def output_db(self):
+        if self.using_native:
+            return dbfs(self.native.output_rms())
+        return self.output_level.db
+
     def take_peak(self) -> float:
         """Highest input level (0.0–1.0) since the last call."""
         if self.using_native:
-            return self.native.peak()
-        with self._lock:
-            peak, self._peak = self._peak, 0
-        return peak / 32768
+            peak = self.native.peak()
+        else:
+            with self._lock:
+                peak, self._peak = self._peak / 32768, 0
+        now = time.monotonic()
+        self.recent_peaks.append((now, peak))
+        while self.recent_peaks[0][0] < now - 3:
+            self.recent_peaks.popleft()
+        return peak
 
-    def start(self, device: int, output: int) -> None:
+    def start(self, device: int, output: int, mirror: int | None = None) -> None:
         self.stop()
+        self.input_level = PcmLevel()
+        self.recent_peaks = deque()
+        self.output_level = PcmLevel()
         source = monitor_input(self.audio, device)
         devices = self.audio.query_devices()
+        if mirror is not None and self.native is None:
+            raise OSError("동시 출력에는 Windows 튠 엔진이 필요합니다.")
         if self.native is not None:
             try:
-                self.native.start(devices[source]["name"].strip(), devices[output]["name"].strip())
+                names = (devices[source]["name"].strip(), devices[output]["name"].strip())
+                if mirror is None:
+                    self.native.start(*names)
+                else:
+                    self.native.start_dual(*names, devices[mirror]["name"].strip())
             except OSError:
+                if mirror is not None:
+                    raise
                 pass  # fall back to PortAudio below
             else:
                 self.using_native = True
                 self._timeouts = self.native.info().wait_timeouts
                 self.rate = self.native.info().sample_rate
-                self.native.set_gain(self._gain)
+                if mirror is None:
+                    self.native.set_gain(self._gain)
                 self.set_autotune(self.autotune, self.key, self.version, self.out_of_key, self.mix)
+                if mirror is not None:
+                    self.native.set_gain(self._gain)
                 return
         hosts = self.audio.query_hostapis()
         out_info = devices[output]
@@ -170,6 +208,7 @@ class Monitor:
         def callback(indata, outdata, _frames, _time, _status):
             try:
                 data = bytes(indata)
+                self.input_level.push(data, _frames, rate)
                 # Clipping is judged on the raw input: mode3's limiter would hide it.
                 raw = array("h")
                 raw.frombytes(data)
@@ -179,6 +218,7 @@ class Monitor:
                     data = tuner.process(data)
                 data, _ = mix(data, self._gain, channels)
                 outdata[:] = data
+                self.output_level.push(data, _frames, rate)
                 with self._lock:
                     self._peak = max(self._peak, peak)
             except Exception:

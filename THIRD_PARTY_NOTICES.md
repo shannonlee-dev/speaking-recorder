@@ -1,10 +1,11 @@
 # Third-party notices
 
-Speaking Recorder의 자체 코드는 루트 `LICENSE`의 MIT 조건으로 제공합니다.
+Audio Tower의 자체 코드는 루트 `LICENSE`의 MIT 조건으로 제공합니다.
 외부 구성 요소의 권리는 각 저작권자에게 있으며, 아래 원문이 해당 구성 요소에 적용됩니다.
 
 | 구성 요소 | 고지 원문 |
 |---|---|
+| NAudio.Core / NAudio.Wasapi 2.2.1 (Volume Booster) | `licenses/NAudio.txt` (MIT) |
 | sounddevice 0.5.3 | `licenses/sounddevice.txt` (MIT) |
 | PortAudio (ASIO 미포함 DLL) | `licenses/PortAudio.txt` (MIT) |
 | CFFI 2.1.1 | `licenses/cffi.txt` (MIT No Attribution) |

@@ -1,4 +1,4 @@
-"""The controller both modes share: user actions and recording events in, view state out."""
+"""Coordinate signal routing, live monitoring, recording and take playback."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .. import tune
-from ..config import ENGLISH, SONG, Mode, load_mix, load_settings, save_mix, save_settings
+from ..config import SONG, Mode, load_mix, load_settings, save_mix, save_settings
 from ..core.devices import microphone_choices, output_choices
 from ..core.monitor import Monitor
 from ..core.recorder import Recorder, RecordingResult
@@ -22,7 +22,6 @@ from ..windows import (
     settings_file,
     stop_playback,
 )
-from .english import RecorderView
 from .song import LISTEN_OFF, SELF, SongView
 
 # Input-clipping warning on the status line (it covers the status for CLIP_HOLD seconds).
@@ -36,7 +35,10 @@ VERSION_SHORTCUTS = {"t": tune.VER1, "y": tune.VER2, "u": tune.VER3, "i": SELF}
 
 
 class RecorderApp:
-    def __init__(self, root, audio, mode: Mode = ENGLISH):
+    def __init__(self, root, audio, mode: Mode | None = None, view=SongView):
+        open_console = mode is None
+        mode = mode or SONG
+        self.console = None
         self.root = root
         self.audio = audio
         self.mode = mode
@@ -54,6 +56,8 @@ class RecorderApp:
         self.device_events = queue.Queue()
         self.devices = []
         self.outputs = []
+        self.local_output = None
+        self.dual = False
         self.monitor = None
         # The DLL's monitor and MR capture need the real sound card, not a test double.
         self.native_audio = (mode is SONG and getattr(audio, "__name__", "") == "sounddevice"
@@ -91,13 +95,13 @@ class RecorderApp:
         if self.monitor is not None:
             actions.update(
                 toggle_listen=self.toggle_listen,
-                monitor_output_changed=self.restart_monitor,
+                monitor_output_changed=self.output_changed,
+                both_outputs=self.both_outputs,
                 monitor_volume=self.set_monitor_volume,
                 key_changed=self.key_changed,
                 out_of_key_changed=self.out_of_key_changed,
                 mix_changed=self.mix_changed,
             )
-        view = SongView if mode is SONG else RecorderView
         self.view = view(root, self.folder, mode, actions)
         self.view.mic.bind("<<ComboboxSelected>>", lambda event: self.mic_changed())
         self.view.library.on_deleted = self.on_recording_deleted
@@ -121,6 +125,10 @@ class RecorderApp:
         root.bind("<Control-KeyPress>", self.on_control_shortcut)
         for key in ("F5", "F1", "Escape"):
             root.bind(f"<{key}>", lambda event, action=key: self.run_shortcut(action))
+        if open_console:
+            from .console import Console
+
+            self.console = Console(self)
         self.refresh_devices()
         self.poll_id = root.after(50, self.poll)
         if warning:
@@ -160,6 +168,7 @@ class RecorderApp:
 
         messagebox.showinfo(
             "단축키 안내",
+            "Ctrl+Shift+X  마이크 출력과 Chrome 공유 중지\n"
             "Ctrl+R  녹음 시작\n"
             "Ctrl+S  녹음 종료 및 저장\n"
             "Ctrl+P  최근 파일 재생\n"
@@ -215,15 +224,69 @@ class RecorderApp:
         ):
             if button is not None:
                 button.configure(state="normal" if enabled else "disabled")
+        if self.console and self.console.stereo.active:
+            self.view.start_button.configure(state="disabled")
         if self.monitor is not None:
             ready = self.state != "loading" and bool(self.outputs)
             self.view.set_listen(self.autotune_version, self.autotune_level, self.monitor_on,
                                  ready)
             # Switching output restarts the engine, which would cut a take fed by it.
             self.view.monitor_output.configure(state="readonly" if ready and idle else "disabled")
+            self.update_route(ready and idle)
             self.view.set_key(self.autotune_key, self.autotune_ready and self.state != "tuning")
             self.view.mix_box.configure(
                 state="normal" if self.autotune_ready and self.state != "tuning" else "disabled")
+
+    @staticmethod
+    def is_cable(name):
+        return name.casefold().startswith(("cable input", "cable in 16ch", "cable in 16 ch"))
+
+    def update_route(self, enabled):
+        names = [name for _, name in self.outputs]
+        current = self.view.monitor_output.current()
+        virtual = 0 <= current < len(names) and self.is_cable(names[current])
+        if 0 <= current < len(names) and not virtual:
+            self.local_output = names[current]
+        local = next((i for i, name in enumerate(names) if name == self.local_output), None)
+        cable = next((i for i, name in enumerate(names)
+                      if name.casefold().startswith("cable input")), None)
+        if local is None or cable is None or virtual:
+            self.dual = False
+        self.view.set_route(local, cable, enabled, self.monitor_on, virtual, self.dual)
+
+    def both_outputs(self):
+        v = self.view
+        if self.state != "idle" or v.local_index is None or v.cable_index is None:
+            return
+        v.monitor_output.current(v.local_index)
+        self.dual = True
+        self.restart_monitor()
+        self.update_buttons()
+
+    def toggle_destination(self, cable):
+        v = self.view
+        if self.state != "idle":
+            return
+        current_cable = self.is_cable(v.monitor_output.get())
+        if self.dual:
+            index = v.local_index if cable else v.cable_index
+        elif current_cable == cable:
+            if self.monitor_on:
+                self.toggle_monitor()
+                self.reset_tune_level()
+                self.update_buttons()
+            return
+        else:
+            self.both_outputs()
+            return
+        if index is not None:
+            v.monitor_output.current(index)
+            self.output_changed()
+
+    def output_changed(self):
+        self.dual = False
+        self.restart_monitor()
+        self.update_buttons()
 
     def mic_changed(self):
         if self.monitor is None:
@@ -247,6 +310,11 @@ class RecorderApp:
         self.view.monitor_output["values"] = [name for _, name in outputs]
         indices = [i for i, _ in outputs]
         if outputs:
+            local = [name for _, name in outputs if not self.is_cable(name)]
+            if self.local_output not in local:
+                self.local_output = next((name for i, name in outputs
+                                          if i == preferred and name in local),
+                                         local[0] if local else None)
             keep = previous if previous in indices else preferred
             self.view.monitor_output.current(indices.index(keep) if keep in indices else 0)
         else:
@@ -279,7 +347,14 @@ class RecorderApp:
                 self.update_buttons()
                 return
             try:
-                self.monitor.start(self.devices[mic][0], self.outputs[out][0])
+                if (self.devices[mic][1].casefold().startswith("cable output")
+                        and (self.dual or self.is_cable(self.outputs[out][1]))):
+                    raise ValueError("소리가 반복됩니다. 입력을 실제 마이크로 바꾸세요.")
+                if self.dual:
+                    self.monitor.start(self.devices[mic][0], self.outputs[out][0],
+                                       self.outputs[self.view.cable_index][0])
+                else:
+                    self.monitor.start(self.devices[mic][0], self.outputs[out][0])
             except Exception as exc:
                 self.view.monitor_status.set("모니터링을 시작하지 못했어요")
                 messagebox.showerror("모니터링 시작 실패", str(exc), parent=self.root)
@@ -292,14 +367,14 @@ class RecorderApp:
     def show_monitor_status(self):
         latency = self.monitor.latency_ms
         path = "저지연 엔진" if self.monitor.using_native else f"{self.monitor.rate:,} Hz"
+        virtual = self.is_cable(self.view.monitor_output.get())
+        voice = TUNE_NAMES[self.autotune_version] if self.autotune_level else "내 목소리"
         self.view.monitor_status.set(
-            (f"{TUNE_NAMES[self.autotune_version]} 듣는 중" if self.autotune_level
-             else "내 목소리 듣는 중")
+            voice + (" 듣기 + 송출 중" if self.dual else " 송출 중" if virtual else " 듣는 중")
             + (" + 믹스" if self.mixed(self.autotune_version, self.autotune_level, True) else "")
             + f" · {path}"
             + (f" · 지연 {'최소' if self.monitor.latency_is_minimum else '약'} {latency} ms (추정)"
                if latency else "")
-            + " · 오인페 Direct Monitor는 꺼 주세요"
         )
 
     def restart_monitor(self):
@@ -457,6 +532,9 @@ class RecorderApp:
 
         if self.state != "idle" or self.view.mic.current() < 0:
             return
+        if self.console and self.console.stereo.active:
+            self.show_warning("스믹 켜짐", "녹음하려면 먼저 Chrome 공유를 꺼 주세요.")
+            return
         issue = microphone_access_issue()
         if issue:
             messagebox.showerror("Windows 마이크 접근 차단", issue, parent=self.root)
@@ -530,19 +608,25 @@ class RecorderApp:
                     selected = next(
                         (i for i, (index, _) in enumerate(devices) if index == default), 0
                     )
+                if self.console and not previous and devices[selected][1].lower().startswith("cable output"):
+                    selected = next((i for i, (_, name) in enumerate(devices)
+                                     if not name.lower().startswith("cable output")), selected)
                 self.view.mic.current(selected)
                 self.view.status.set("대기")
                 self.refresh_outputs()
             else:
                 self.view.mic.set("")
                 self.view.status.set("마이크 없음")
-                messagebox.showerror(
-                    "마이크 확인",
-                    "사용 가능한 마이크가 없습니다.\n마이크 연결과 Windows 설정 → "
-                    "개인 정보(및 보안) → 마이크 권한을 확인하세요.\n"
-                    "새 장치가 보이지 않으면 앱을 다시 실행하세요.\n" + (error or ""),
-                    parent=self.root,
-                )
+                if self.console:
+                    self.refresh_outputs()
+                else:
+                    messagebox.showerror(
+                        "마이크 확인",
+                        "사용 가능한 마이크가 없습니다.\n마이크 연결과 Windows 설정 → "
+                        "개인 정보(및 보안) → 마이크 권한을 확인하세요.\n"
+                        "새 장치가 보이지 않으면 앱을 다시 실행하세요.\n" + (error or ""),
+                        parent=self.root,
+                    )
             self.state = "idle"
             self.update_buttons()
         except queue.Empty:
@@ -671,6 +755,8 @@ class RecorderApp:
             self.view.library.refresh()
 
     def shutdown(self):
+        if self.console:
+            self.console.close()
         if getattr(self.view.library, "mixer", None) is not None:
             self.view.library.close_mixer()
         if self.monitor is not None:

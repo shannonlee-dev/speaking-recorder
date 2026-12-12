@@ -48,6 +48,6 @@ def center_window(root, width: int, height: int) -> None:
 
 def set_app_icon(root) -> None:
     base = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[2]
-    icon = base / "assets" / "speaking-recorder.ico"
+    icon = base / "assets" / "audio-tower.ico"
     if icon.exists():
         root.iconbitmap(default=str(icon))

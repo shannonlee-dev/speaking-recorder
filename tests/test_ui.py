@@ -86,7 +86,9 @@ class GuiTests(unittest.TestCase):
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
-        self.app = ui_app.RecorderApp(self.root, FakeAudio())
+        from legacy import ENGLISH
+        from legacy.english import RecorderView
+        self.app = ui_app.RecorderApp(self.root, FakeAudio(), ENGLISH, RecorderView)
         self.wait_for(lambda: self.app.state == "idle")
 
     def destroy(self):
@@ -138,7 +140,7 @@ class GuiTests(unittest.TestCase):
         self.wait_for(lambda: len(library.records) == 1)
         path = library.records[0].path
         library.select(path)
-        with patch("speaking_recorder.ui.library.play_file") as play:
+        with patch("legacy.library.play_file") as play:
             library.play()
             play.assert_called_once_with(path)
             play.reset_mock()
@@ -170,7 +172,7 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(library.page, 0)
         self.root.update()
         card = library.cards.winfo_children()[0]
-        with patch('speaking_recorder.ui.library.play_file') as play:
+        with patch('legacy.library.play_file') as play:
             with patch.object(Path, 'is_file', return_value=True):
                 card.event_generate('<Button-1>')
                 card.event_generate('<ButtonRelease-1>')
@@ -184,7 +186,7 @@ class GuiTests(unittest.TestCase):
         library = self.app.view.library
         self.root.deiconify()
         self.root.update()
-        with patch("speaking_recorder.ui.library.set_playback_volume") as volume:
+        with patch("legacy.library.set_playback_volume") as volume:
             library.volume_scale.set(35)
             self.root.update()
             volume.assert_called_with(0.35)
@@ -202,18 +204,18 @@ class GuiTests(unittest.TestCase):
         path = library.records[0].path
         library.select(path)
         with patch('tkinter.messagebox.askyesno', return_value=False) as confirm:
-            with patch('speaking_recorder.ui.library.recycle_file') as recycle:
+            with patch('legacy.library.recycle_file') as recycle:
                 library.delete_buttons[0].invoke()
                 confirm.assert_called_once()
                 recycle.assert_not_called()
                 self.assertTrue(path.exists())
         with patch('tkinter.messagebox.askyesno', return_value=True):
-            with patch('speaking_recorder.ui.library.recycle_file', side_effect=OSError('locked')):
+            with patch('legacy.library.recycle_file', side_effect=OSError('locked')):
                 library.delete(path)
                 self.assertEqual(library.selected, path)
                 self.assertTrue(path.exists())
                 self.assertTrue(self.errors)
-            with patch('speaking_recorder.ui.library.recycle_file', side_effect=lambda p: p.unlink()):
+            with patch('legacy.library.recycle_file', side_effect=lambda p: p.unlink()):
                 library.delete(path)
         self.assertIsNone(library.selected)
         self.assertIsNone(self.app.last_file)
@@ -455,8 +457,9 @@ class ModeTests(unittest.TestCase):
         gc.collect()
 
     def test_launcher_click_hands_over_chosen_mode_and_cleans_up(self):
-        from speaking_recorder.config import ENGLISH, SONG
-        from speaking_recorder.ui.launcher import ModeLauncher
+        from legacy import ENGLISH
+        from speaking_recorder.config import SONG
+        from legacy.launcher import ModeLauncher
 
         chosen = []
         launcher = ModeLauncher(self.root, chosen.append)
@@ -484,9 +487,11 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(chosen, [SONG, ENGLISH])
 
     def test_song_mode_records_into_its_own_folder(self):
-        from speaking_recorder.config import ENGLISH, SONG
+        from legacy import ENGLISH
+        from speaking_recorder.config import SONG
 
-        english = ui_app.RecorderApp(self.root, FakeAudio(), ENGLISH)
+        from legacy.english import RecorderView
+        english = ui_app.RecorderApp(self.root, FakeAudio(), ENGLISH, RecorderView)
         self.assertEqual(english.folder, self.folder / "Speaking_Recordings")
         self.assertEqual(english.config, self.folder / "settings.json")
         english.shutdown()
@@ -512,7 +517,8 @@ class ModeTests(unittest.TestCase):
         song.shutdown()
 
     def test_song_mode_monitoring_toggles_alongside_recording(self):
-        from speaking_recorder.config import ENGLISH, SONG
+        from legacy import ENGLISH
+        from speaking_recorder.config import SONG
 
         class MonitorAudio(FakeAudio):
             def query_devices(self, device=None, kind=None):
@@ -535,7 +541,8 @@ class ModeTests(unittest.TestCase):
                 self.duplex = Stream()
                 return self.duplex
 
-        english = ui_app.RecorderApp(self.root, MonitorAudio(), ENGLISH)
+        from legacy.english import RecorderView
+        english = ui_app.RecorderApp(self.root, MonitorAudio(), ENGLISH, RecorderView)
         self.assertFalse(hasattr(english.view, "monitor_button"))
         english.shutdown()
         import tkinter as tk
@@ -773,6 +780,77 @@ class ModeTests(unittest.TestCase):
         song = ui_app.RecorderApp(self.root, FakeAudio(), SONG)
         self.wait_for(lambda: song.state == "idle")
         return song
+
+    def test_song_route_switches_live_and_returns_to_selected_headphones(self):
+        from test_monitor import FakeNative
+
+        song = self.song_app()
+        native = FakeNative()
+        song.monitor.native = native
+        outputs = [(0, "Speakers"), (1, "CABLE In 16ch(VB-Audio Virtual Cable)"),
+                   (2, "CABLE Input(VB-Audio Virtual Cable)"), (3, "Headphones")]
+        devices = [dict(name=name, hostapi=0, max_input_channels=1) for _, name in outputs]
+        with patch.object(ui_app, "output_choices", return_value=(outputs, 0)):
+            song.refresh_outputs()
+        view = song.view
+        view.monitor_output.current(3)
+        view.monitor_output.event_generate("<<ComboboxSelected>>")
+        view.cable_button.invoke()
+        self.assertEqual(view.monitor_output.current(), 2)
+        self.assertFalse(song.monitor_on)
+        self.assertIn("대기", view.route_status.get())
+        with patch.object(song.audio, "query_devices", return_value=devices):
+            song.toggle_listen(2)
+            self.assertIn("송출 중", view.route_status.get())
+            self.assertIn("송출 중", view.monitor_status.get())
+            view.local_button.invoke()
+            self.assertEqual(view.monitor_output.current(), 3)
+            self.assertIn(("start", "Speakers", "Headphones"), native.calls)
+            self.assertTrue(song.monitor_on)
+            self.assertEqual(song.autotune_version, 2)
+            song.state = "recording"
+            song.update_buttons()
+            view.cable_button.invoke()
+            self.assertEqual(view.monitor_output.current(), 3)
+            song.state = "idle"
+            song.toggle_monitor()
+
+    def test_map_toggles_each_output_independently(self):
+        from test_monitor import FakeNative
+        from unittest.mock import Mock
+        song = self.song_app()
+        native = FakeNative()
+        native.start_dual = Mock(side_effect=lambda *args: setattr(native, "running", True))
+        song.monitor.native = native
+        outputs = [(0, "Headphones"), (1, "CABLE Input")]
+        devices = [dict(name=name, hostapi=0, max_input_channels=1) for _, name in outputs]
+        with patch.object(ui_app, "output_choices", return_value=(outputs, 0)):
+            song.refresh_outputs()
+        with patch.object(song.audio, "query_devices", return_value=devices):
+            song.toggle_listen(2)
+            song.toggle_destination(True)
+            self.assertTrue(song.dual and song.monitor_on)
+            native.start_dual.assert_called_once_with("Headphones", "Headphones", "CABLE Input")
+            song.toggle_destination(False)
+            self.assertFalse(song.dual)
+            self.assertTrue(song.monitor_on)
+            self.assertEqual(song.view.monitor_output.current(), 1)
+            song.toggle_destination(False)
+            self.assertTrue(song.dual)
+            song.toggle_destination(True)
+            self.assertFalse(song.dual)
+            self.assertEqual(song.view.monitor_output.current(), 0)
+            self.assertTrue(song.monitor_on)
+            song.toggle_destination(False)
+            self.assertFalse(song.monitor_on)
+
+    def test_song_route_requires_standard_cable(self):
+        song = self.song_app()
+        outputs = [(0, "Headphones"), (1, "CABLE In 16ch(VB-Audio Virtual Cable)")]
+        with patch.object(ui_app, "output_choices", return_value=(outputs, 0)):
+            song.refresh_outputs()
+        self.assertEqual(str(song.view.cable_button["state"]), "disabled")
+        self.assertIn("VB-CABLE", song.view.route_hint.get())
 
     def test_ver3_is_mode3(self):
         from test_monitor import FakeNative

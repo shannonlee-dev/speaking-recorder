@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 
-from ..config import APP_NAME, ENGLISH, SONG
-from .theme import GOLD, INK, IVORY, RED, center_window, hex_mix, set_app_icon
+from speaking_recorder.config import APP_NAME, SONG
+from . import ENGLISH
+from speaking_recorder.ui.theme import GOLD, INK, IVORY, RED, center_window, hex_mix, set_app_icon
 
 FRAME_MS = 30
 

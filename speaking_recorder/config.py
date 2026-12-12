@@ -1,4 +1,4 @@
-"""App identity, the two recording modes and their saved settings."""
+"""Audio console identity and recording settings."""
 
 from __future__ import annotations
 
@@ -8,19 +8,18 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-APP_NAME = "Speaking Recorder"
+APP_NAME = "Audio Tower"
 
 
 @dataclass(frozen=True)
 class Mode:
-    """English and Song share one recorder but keep separate folders and settings."""
+    """Recording folder and settings for a recorder view."""
 
     label: str
     folder_name: str
     settings_name: str
 
 
-ENGLISH = Mode("English", "Speaking_Recordings", "settings.json")
 SONG = Mode("Song", "Song_Recordings", "song-settings.json")
 
 

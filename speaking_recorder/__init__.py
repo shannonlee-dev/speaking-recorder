@@ -1,1 +1,1 @@
-"""Speaking Recorder: a Windows desktop recorder for speaking practice and singing."""
+"""Audio Tower — Windows audio routing, mixing and recording."""

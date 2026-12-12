@@ -149,6 +149,8 @@ class _OldLib:
         9: ("ta_set_out_of_key", "ta_monitor_set_out_of_key", "ta_monitor_tap_start_time",
             "ta_monitor_tap_filled"),
         10: ("ta_set_mix", "ta_monitor_set_mix"),
+        12: ("ta_monitor_start_dual",),
+        11: ("ta_loopback_start_process",),
     }
 
     def __init__(self, version=5):
@@ -175,7 +177,7 @@ class OldDllTests(unittest.TestCase):
         """A DLL without the new symbols makes song mode fall back instead of raising."""
         from unittest.mock import patch
 
-        for version in (5, 6, 7, 8, 9, 10):
+        for version in (5, 6, 7, 8, 9, 10, 11, 12):
             with self.subTest(version=version), patch.object(native, "_lib", None), \
                     patch.object(native.sys, "platform", "win32"), \
                     patch.object(native.ctypes, "CDLL", return_value=_OldLib(version)):
@@ -310,8 +312,13 @@ class AutoTuneTests(unittest.TestCase):
         self.assertEqual(len(tuner.process(bytes(960))), 960)
         tuner.close()
 
-    def test_dll_is_version_11(self):
-        self.assertEqual(native._load().ta_version(), 11)
+    def test_dll_is_version_13(self):
+        self.assertEqual(native._load().ta_version(), 13)
+
+    def test_process_capture_rejects_zero_without_system_fallback(self):
+        lib = native._load()
+        self.assertFalse(lib.ta_loopback_start_process(0, None, 0))
+        self.assertFalse(lib.ta_loopback_running())
         self.assertEqual(tune.AutoTune(RATE, version=tune.VER3).latency, 59)
 
     def test_mr_capture_keeps_the_perf_counter_timeline(self):

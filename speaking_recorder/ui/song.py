@@ -27,12 +27,13 @@ from .theme import (
     set_app_icon,
 )
 
+SECONDARY = "#bbb7b0"
 VIOLET = "#8f6bd8"  # Tune ON: the one "electronic" accent on the stage
 HOT = "#e0457b"     # Tune MAX
 FRAME_MS = 30
 PITCH_POINTS = 80  # 4 s of history at the controller's 50 ms poll
 ROW_MIN = 20       # px per semitone row (before DPI scale); sets how many rows fit
-LISTEN_OFF = "OFF · 원래 목소리는 오인페 Direct Monitor로"
+LISTEN_OFF = "출력 꺼짐  ·  VER1~3을 눌러 시작하세요"
 # Tune versions (tune.VER1..VER3): the label beside each button and the stage title.
 # SELF (0): the dry voice through the app (no tune), after the versions.
 SELF = 0
@@ -96,26 +97,48 @@ class SongView:
         root.option_add("*TCombobox*Listbox.selectBackground", GOLD)
         root.option_add("*TCombobox*Listbox.selectForeground", INK)
 
-        body = tk.Frame(root, bg=INK)
+        self.body = body = tk.Frame(root, bg=INK)
         body.pack(fill="both", expand=True)
-        body.columnconfigure(0, weight=3)
+        body.columnconfigure(0, weight=3, minsize=round(476 * self.scale))
         body.columnconfigure(1, weight=2, minsize=round(340 * self.scale))  # pitch
         body.columnconfigure(2, weight=2, minsize=round(320 * self.scale))  # takes
         body.rowconfigure(0, weight=1)
         stage = tk.Frame(body, bg=INK)
         stage.grid(row=0, column=0, sticky="nsew")
 
-        # Top: where the voice comes from.
-        top = tk.Frame(stage, bg=INK, padx=28, pady=22)
+        top = tk.Frame(stage, bg=INK, padx=24, pady=14)
         top.pack(fill="x")
-        tk.Label(top, text="0 2   S O N G", bg=INK, fg=GOLD,
-                 font=self.fonts["kicker"]).pack(side="left")
-        self.refresh_button = flat_button(top, "↻", actions["refresh_devices"])
-        self.refresh_button.pack(side="right", padx=(6, 0))
-        self.mic = ttk.Combobox(top, state="readonly", width=24, style="Song.TCombobox")
-        self.mic.pack(side="right")
-        tk.Label(top, text="마이크", bg=INK, fg=MUTED,
-                 font=self.fonts["small"]).pack(side="right", padx=(0, 8))
+        top.columnconfigure(1, weight=1)
+        tk.Label(top, text="마이크", bg=INK, fg=IVORY, font=self.fonts["small"]).grid(
+            row=0, column=0, sticky="w", padx=(0, 12))
+        self.mic = ttk.Combobox(top, state="readonly", width=16, style="Song.TCombobox")
+        self.mic.grid(row=0, column=1, sticky="ew")
+        self.refresh_button = flat_button(top, "새로고침", actions["refresh_devices"])
+        self.refresh_button.grid(row=0, column=2, padx=(8, 0))
+
+        routes = tk.Frame(top, bg=INK)
+        routes.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(12, 6))
+        self.local_button = flat_button(routes, "내 이어폰", lambda: self._switch_output(False))
+        self.cable_button = flat_button(routes, "가상 마이크", lambda: self._switch_output(True))
+        self.both_button = flat_button(routes, "동시", actions["both_outputs"])
+        for button in (self.local_button, self.cable_button, self.both_button):
+            button.configure(font=("맑은 고딕", 10, "bold"), width=5 if button is self.both_button else 9, pady=5)
+            button.pack(side="left", padx=(0, 4))
+        self.route_status = tk.StringVar()
+        self.route_label = tk.Label(routes, textvariable=self.route_status, bg=INK,
+                                    font=("맑은 고딕", 10, "bold"))
+        self.route_label.pack(side="right")
+        tk.Label(top, text="출력", bg=INK, fg=IVORY, font=self.fonts["small"]).grid(
+            row=2, column=0, sticky="w")
+        self.monitor_output = ttk.Combobox(top, state="readonly", width=16,
+                                           style="Song.TCombobox")
+        self.monitor_output.grid(row=2, column=1, columnspan=2, sticky="ew")
+        self.monitor_output.bind("<<ComboboxSelected>>",
+                                 lambda event: actions["monitor_output_changed"]())
+        self.route_hint = tk.StringVar()
+        tk.Label(top, textvariable=self.route_hint, bg=INK, fg=SECONDARY, width=1,
+                 anchor="w", font=self.fonts["small"]).grid(
+            row=3, column=0, columnspan=3, sticky="ew", pady=(6, 0))
 
         # Bottom: hear yourself, auto-tuned. The dry voice comes from the interface's
         # Direct Monitor, so each version's button both picks the tune level and turns
@@ -125,23 +148,25 @@ class SongView:
         line = tk.Frame(bar, bg=PANEL)
         line.pack(fill="x")
         self.listen_buttons = {}
-        for version, label in VERSION_LABELS.items():
-            tk.Label(line, text=label, bg=PANEL, fg=IVORY, font=("맑은 고딕", 10, "bold")).pack(
-                side="left", padx=(0 if version == 1 else 14, 0))
+        for i, (version, label) in enumerate(VERSION_LABELS.items()):
+            line.columnconfigure(2 * i + 1, weight=1, uniform="level")
+            tk.Label(line, text=label, bg=PANEL, fg=IVORY, font=("맑은 고딕", 10, "bold")).grid(
+                row=0, column=2 * i, padx=(0 if i == 0 else 8, 4))
             button = tk.Button(
                 line, command=lambda v=version: actions["toggle_listen"](v), relief="flat",
-                bd=0, width=4, padx=6, pady=3, cursor="hand2", font=("Segoe UI", 9, "bold"),
+                bd=0, width=3, padx=2, pady=3, cursor="hand2", font=("Segoe UI", 9, "bold"),
                 disabledforeground=FAINT,
             )
-            button.pack(side="left", padx=(8, 0))
+            button.grid(row=0, column=2 * i + 1, sticky="ew")
             self.listen_buttons[version] = button
+        self.local_index = self.cable_index = None
         self.autotune_version = 1
         self.autotune_level = 0
         # 믹스: VER3's mixing and reverb on VER1, VER2 and SELF too (VER3 has it built in).
         self.mix = tk.BooleanVar(value=True)
         self.mix_box = tk.Checkbutton(
-            bar, text="믹스  ·  VER1 · VER2 · SELF에도 VER3의 컴프 · EQ · 리버브", variable=self.mix,
-            bg=PANEL, fg=MUTED, activebackground=PANEL, activeforeground=IVORY, selectcolor=RAISED,
+            bar, text="믹스  ·  VER1 · VER2 · SELF에 컴프 · EQ · 리버브 적용", variable=self.mix,
+            bg=PANEL, fg=SECONDARY, activebackground=PANEL, activeforeground=IVORY, selectcolor=RAISED,
             disabledforeground=FAINT, font=self.fonts["small"], bd=0, highlightthickness=0,
             cursor="hand2", anchor="w", command=lambda: actions["mix_changed"](self.mix.get()),
         )
@@ -149,7 +174,7 @@ class SongView:
         # Beat key for the tuner: automatic, or the key/scale of the beat.
         keys = tk.Frame(bar, bg=PANEL)
         keys.pack(fill="x", pady=(10, 0))
-        tk.Label(keys, text="비트 키", bg=PANEL, fg=MUTED, font=self.fonts["small"]).pack(side="left")
+        tk.Label(keys, text="비트 키", bg=PANEL, fg=SECONDARY, font=self.fonts["small"]).pack(side="left")
         self.key_box = ttk.Combobox(keys, state="readonly", width=6, style="Song.TCombobox",
                                     values=["자동", *NOTE_NAMES])
         self.key_box.current(0)
@@ -173,32 +198,26 @@ class SongView:
         self._key_action = actions["key_changed"]
         for box in (self.key_box, self.scale_box):
             box.bind("<<ComboboxSelected>>", lambda event: self._key_action(self.selected_key()))
-        # Headphone volume: its own row, so the three version buttons keep their room.
+        # A shared gain follows the active output.
         volume = tk.Frame(bar, bg=PANEL)
         volume.pack(fill="x", pady=(10, 0))
-        tk.Label(volume, text="듣기 음량", bg=PANEL, fg=MUTED,
-                 font=self.fonts["small"]).pack(side="left")
+        self.volume_label = tk.Label(volume, text="출력 음량", bg=PANEL, fg=IVORY,
+                                     font=self.fonts["small"])
+        self.volume_label.pack(side="left")
         self.monitor_volume_text = tk.Label(volume, text="100%", width=5, anchor="e", bg=PANEL,
                                             fg=IVORY, font=("Segoe UI", 9))
         self.monitor_volume_text.pack(side="right")
         self.monitor_volume = tk.Scale(
             volume, from_=0, to=200, orient="horizontal", showvalue=False,
-            command=actions["monitor_volume"], bg=PANEL, troughcolor=RAISED,
-            activebackground=GOLD, highlightthickness=0, bd=0, sliderrelief="flat",
-            sliderlength=16, width=6, cursor="hand2",
+            command=actions["monitor_volume"], bg=GOLD, troughcolor="#46464e",
+            activebackground=IVORY, highlightthickness=0, bd=0, sliderrelief="flat",
+            sliderlength=13, width=9, cursor="hand2",
         )
         self.monitor_volume.set(100)
         self.monitor_volume.pack(side="left", fill="x", expand=True, padx=(10, 4))
-        second = tk.Frame(bar, bg=PANEL)
-        second.pack(fill="x", pady=(10, 0))
         self.monitor_status = tk.StringVar(value=LISTEN_OFF)
-        tk.Label(second, textvariable=self.monitor_status, bg=PANEL, fg=MUTED,
-                 font=self.fonts["small"], anchor="w").pack(side="left", fill="x", expand=True)
-        self.monitor_output = ttk.Combobox(second, state="readonly", width=22,
-                                           style="Song.TCombobox")
-        self.monitor_output.pack(side="right")
-        self.monitor_output.bind("<<ComboboxSelected>>",
-                                 lambda event: actions["monitor_output_changed"]())
+        tk.Label(bar, textvariable=self.monitor_status, bg=PANEL, fg=SECONDARY, width=1,
+                 font=self.fonts["small"], anchor="w").pack(fill="x", pady=(6, 0))
         self.set_listen(1, 0, False, False)
 
         # Pitch: the note being sung right now, and where the tuner puts it.
@@ -247,9 +266,44 @@ class SongView:
         width = max(width, root.winfo_reqwidth())
         height = max(height, root.winfo_reqheight())
         center_window(root, width, height)
-        root.minsize(round(1180 * self.scale), round(620 * self.scale))
+        root.minsize(min(root.winfo_screenwidth() - 16, round(1180 * self.scale)),
+                     min(root.winfo_screenheight() - 80, round(620 * self.scale)))
         self.after_id = root.after(FRAME_MS, self._tick)
         self.canvas.bind("<Destroy>", lambda event: self._cancel_tick())
+
+    def _switch_output(self, cable):
+        index = self.cable_index if cable else self.local_index
+        if index is not None:
+            self.monitor_output.current(index)
+            self.monitor_output.event_generate("<<ComboboxSelected>>")
+
+    def set_route(self, local, cable, idle, live, virtual, dual):
+        self.local_index, self.cable_index = local, cable
+        current = self.monitor_output.current()
+        for button, index in ((self.local_button, local), (self.cable_button, cable)):
+            selected = index is not None and (dual or index == current)
+            button.configure(bg=GOLD if selected else RAISED, fg=INK if selected else IVORY,
+                             disabledforeground=INK if selected else MUTED,
+                             state="normal" if idle and index is not None else "disabled")
+        self.both_button.configure(bg=GOLD if dual else RAISED, fg=INK if dual else IVORY,
+                                   state="normal" if idle and local is not None and cable is not None else "disabled")
+        if dual:
+            status = "동시 출력 중" if live else "동시 대기"
+            hint = "내 출력과 가상 마이크에 같은 목소리를 보냅니다."
+        elif current < 0:
+            status, hint = "출력 없음", "장치를 연결한 뒤 새로고침하세요."
+        elif virtual:
+            status = "송출 중" if live else "송출 대기"
+            hint = ("음성 채팅 입력  ·  CABLE Output 또는 기본 통신 장치"
+                    if current == cable else "가상 마이크에는 일반 CABLE Input을 선택하세요.")
+        else:
+            status = "듣는 중" if live else "듣기 대기"
+            hint = ("가상 마이크를 쓰려면 VB-CABLE을 연결하고 새로고침하세요."
+                    if cable is None else "출력에서 이어폰을 고르면 이 창을 닫을 때까지 기억합니다.")
+        self.route_status.set(status)
+        self.route_label.configure(fg=GOLD if live else IVORY)
+        self.route_hint.set(hint)
+        self.volume_label.configure(text="공통 음량" if dual else "송출 음량" if virtual else "듣기 음량")
 
     def _cancel_tick(self):
         try:
@@ -333,6 +387,8 @@ class SongView:
     def _geometry(self):
         w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
         radius = min(w * 0.30, h * 0.30)
+        if h < 320 * self.scale:
+            return w * 0.28, h / 2, min(w * 0.18, h * 0.34)
         return w / 2, h * 0.42, radius
 
     def _inside(self, x, y):
@@ -359,8 +415,9 @@ class SongView:
             self.t += FRAME_MS / 1000
             recording = self.stop_button.state != "disabled"
             self.spin += (FRAME_MS / 1000) * (1.6 if recording else 0.25)
-            self._draw(recording)
-            self._draw_pitch()
+            if self.body.winfo_manager():
+                self._draw(recording)
+                self._draw_pitch()
             self.after_id = self.root.after(FRAME_MS, self._tick)
         except Exception:
             pass  # The window is closing.
@@ -486,11 +543,13 @@ class SongView:
             c.create_rectangle(cx - q, cy - q, cx + q, cy + q, fill=IVORY, outline="")
         else:
             c.create_oval(cx - 4 * s, cy - 4 * s, cx + 4 * s, cy + 4 * s, fill=INK, outline="")
+        compact = h < 320 * s
+        tx, ty = (w * 0.69, cy) if compact else (cx, cy + r + 30 * s)
         if self.autotune_level:
             text = STAGE_TITLES[self.autotune_version] + ("   M A X" if self.autotune_level == 2 else "")
-            c.create_text(cx, cy - r - 22 * s, text=text,
+            c.create_text(tx, ty - 45 * s if compact else cy - r - 22 * s, text=text,
                           fill=HOT if self.autotune_level == 2 else VIOLET, font=self.fonts["kicker"])
         label = "탭해서 멈추기" if recording else ("탭해서 녹음" if ready else self.status.get())
-        c.create_text(cx, cy + r + 30 * s, text=self.timer.get(), fill=IVORY, font=self.fonts["timer"])
-        c.create_text(cx, cy + r + 66 * s, text=label,
+        c.create_text(tx, ty, text=self.timer.get(), fill=IVORY, font=self.fonts["timer"])
+        c.create_text(tx, ty + 40 * s, text=label,
                       fill=RED if recording else MUTED, font=self.fonts["small"])

@@ -98,7 +98,10 @@ class MonitoringTests(unittest.TestCase):
         monitor.gain = 0.5
         out = stream.feed(struct.pack("<h", 16384))
         self.assertEqual(struct.unpack("<2h", out), (8192, 8192))
+        self.assertAlmostEqual(monitor.input_db(), -6.0206, places=3)
+        self.assertAlmostEqual(monitor.output_db(), -12.0412, places=3)
         self.assertAlmostEqual(monitor.take_peak(), 0.5)
+        self.assertAlmostEqual(monitor.peak_db(), -6.0206, places=3)
         self.assertEqual(monitor.take_peak(), 0.0)
         monitor.stop()
         self.assertFalse(monitor.active)
@@ -427,3 +430,18 @@ class NativeMonitorPathTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DualMonitorTests(unittest.TestCase):
+    def test_one_native_start_for_both_and_no_silent_fallback(self):
+        from unittest.mock import Mock
+        audio = DuplexAudio()
+        monitor = Monitor(audio)
+        monitor.native = FakeNative()
+        monitor.native.start_dual = Mock()
+        monitor.start(4, 3, 2)
+        monitor.native.start_dual.assert_called_once_with(*(audio.devices[i]["name"] for i in (4, 3, 2)))
+        monitor.native.start_dual.side_effect = OSError("cable unavailable")
+        with self.assertRaises(OSError):
+            monitor.start(4, 3, 2)
+        self.assertFalse(audio.opened)

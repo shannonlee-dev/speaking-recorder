@@ -5,8 +5,8 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from ..core.takes import scan_recordings
-from ..windows import play_file, recycle_file, set_playback_volume, stop_playback
+from speaking_recorder.core.takes import scan_recordings
+from speaking_recorder.windows import play_file, recycle_file, set_playback_volume, stop_playback
 
 BG = '#ffffff'
 CARD = '#f7f7f5'

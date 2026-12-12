@@ -8,7 +8,7 @@ from PyInstaller.archive.readers import CArchiveReader
 
 def main():
     root = Path(__file__).resolve().parents[1]
-    executable = root / "dist" / "Speaking_Recorder.exe"
+    executable = root / "dist" / "AudioTower.exe"
     archive = CArchiveReader(str(executable))
     names = {name.replace("\\", "/"): name for name in archive.toc}
     if any("asio" in name.lower() for name in names):
@@ -17,6 +17,8 @@ def main():
         raise RuntimeError("PortAudio DLL missing from release executable")
     if "tune/ta_tune.dll" not in names:
         raise RuntimeError("Tune DLL missing from release executable")
+    if "audio/VolumeBooster.ConsoleHost.exe" not in names:
+        raise RuntimeError("Audio host missing from release executable")
     documents = [root / "LICENSE", root / "THIRD_PARTY_NOTICES.md"]
     documents.extend(sorted((root / "licenses").glob("*.txt")))
     for document in documents:
@@ -25,7 +27,7 @@ def main():
             raise RuntimeError(f"Missing bundled notice: {name}")
         if archive.extract(names[name]) != document.read_bytes():
             raise RuntimeError(f"Outdated bundled notice: {name}")
-    destination = root / "dist" / "Speaking_Recorder-windows.zip"
+    destination = root / "dist" / "AudioTower-windows.zip"
     with ZipFile(destination, "w", ZIP_DEFLATED) as bundle:
         bundle.write(executable, executable.name)
         for document in documents:

@@ -1,10 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
+import os
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('assets/speaking-recorder.ico', 'assets'), ('LICENSE', '.'),
+datas = [('assets/audio-tower.ico', 'assets'), ('LICENSE', '.'),
          ('THIRD_PARTY_NOTICES.md', '.'), ('licenses', 'licenses')]
 # Tune DSP and low-latency monitor (vocal-tune-engine, see docs/architecture.md).
 binaries = [('speaking_recorder/tune/ta_tune.dll', 'tune')]
+host = Path(os.environ["VOLUME_BOOSTER_ROOT"]) / "publish/console/VolumeBooster.ConsoleHost.exe"
+datas.append((str(host), 'audio'))
 hiddenimports = ['_cffi_backend']
 tmp_ret = collect_all('_sounddevice_data')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
@@ -36,7 +41,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='Speaking_Recorder',
+    name='AudioTower',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -49,5 +54,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['assets\\speaking-recorder.ico'],
+    icon=['assets\\audio-tower.ico'],
 )
