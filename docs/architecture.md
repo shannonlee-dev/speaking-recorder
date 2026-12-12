@@ -1,13 +1,13 @@
 # 아키텍처
 
-녹음 코어(`core/`)에 튠 엔진(`tune/`)과 Tk 화면(`ui/`)을 붙인 구조다.
+녹음 코어(`core/`)에 튠 엔진(`tune/`)과 Qt 화면(`qtui/`)을 붙인 구조다. 상태 관리(`ui/controller.py`)는 화면 도구를 모른다.
 코어는 화면도 Windows API도 모른다. 오디오 장치는 밖에서 넘겨받는다(앱에서는 `sounddevice`, 테스트에서는 가짜 객체).
 
 ## 구조
 
 ```text
 speaking_recorder/
-├── __main__.py        진입점(python -m speaking_recorder, EXE 스크립트): DPI, Tk, sounddevice 조립
+├── __main__.py        진입점(python -m speaking_recorder, EXE 스크립트): DPI, Qt(QApplication·테마), sounddevice 조립
 ├── config.py          APP_NAME, 녹음 폴더·설정 파일 이름, 설정 읽기·원자적 저장
 ├── windows.py         Known Folder, 마이크 권한, DPI, 재생·볼륨, 탐색기, 휴지통
 ├── core/              GUI·Windows·드라이버 import 금지 (tests/test_architecture.py)
@@ -22,22 +22,26 @@ speaking_recorder/
 │   ├── render.py      테이크 오프라인 튠(tune_file, apply_to_take), mode3 레벨 힌트와 잔향 꼬리
 │   ├── notes.py       음 이름, 음정 설명, 비트 키 스케일
 │   └── ta_tune.dll
-└── ui/
-    ├── theme.py       색, hex_mix, 창 배치, 앱 아이콘, Song 패널 색과 버튼
-    ├── console.py     소리 지도와 녹음실, 앱별 믹서 전환 및 출력 관리
-    ├── signal_map.py  입력·출력 경로, 장치 목록과 계측
+├── ui/
+│   ├── controller.py  RecorderApp 녹음과 모니터링 상태 (Tk 어휘로 화면을 부르지만 Tk를 import하지 않음)
+│   └── dialogs.py     알림·질문·파일 선택: 부모가 Qt 위젯이면 Qt, Tk면 tkinter (레거시 테스트)
+└── qtui/              PySide6 화면 (디자인: DESIGN.md, 방향: .impeccable/surfaces/)
+    ├── theme.py       팔레트(노선 색 역할 고정), Pretendard, 스타일시트
+    ├── kit.py         컨트롤러가 쓰는 Tk 호환 래퍼: Root(after·bind·protocol), Var, Action, Combo
+    ├── dialogs.py     알림·질문 시트
+    ├── console.py     앱 틀(상단 탭, 소리 지도 페이지, 장치 목록, 하단 조작부) 및 출력 관리
+    ├── metro.py       소리 지도(노선도): 노선·역·구간 클릭 판정, 재개 애니메이션
     ├── gamebar.py     녹화 조건과 현재 송출로 예상되는 소리 표시
     ├── app_mixer.py   Windows 앱별 세션 음량과 Volume Booster 제어
-    ├── controller.py  RecorderApp 녹음과 모니터링 상태
-    ├── song.py        Song 스테이지(SongView): 레코드 원, 튠 버튼, 피치 화면
-    ├── song_takes.py  Song 테이크 목록(SongTakes): 탭하면 재생, MR이 있으면 믹스 창
+    ├── song.py        녹음실(SongView): 녹음 역, 튠 노선 배지, 피치 화면
+    ├── song_takes.py  테이크 시간표(SongTakes): 누르면 재생, MR이 있으면 믹스 창
     └── mixer.py       믹스 창(MixerWindow): 트랙별 볼륨·M·S·파형, 싱크, 내보내기
 tests/                 모듈별 테스트(test_<모듈>.py), Windows에서 실행
 scripts/               배포 ZIP 검증, 바로가기·폴더 아이콘 설치
 assets/ licenses/      아이콘, 외부 라이선스 원문
 ```
 
-의존 방향: `ui → tune, core, config, windows`, `tune → core.takes`, `core.monitor → tune`(함수 안에서 늦게 import). 코어는 MR 소스를 덕 타이핑으로 받으므로 `tune`을 import하지 않는다.
+의존 방향: `qtui → ui.controller → tune, core, config, windows`, `tune → core.takes`, `core.monitor → tune`(함수 안에서 늦게 import). 코어는 MR 소스를 덕 타이핑으로 받으므로 `tune`을 import하지 않는다.
 공용 `utils.py`나 거대한 상수 파일을 만들지 않는다. 상수는 그것을 쓰는 모듈에 둔다.
 
 ## 소리 지도와 믹서
@@ -94,7 +98,7 @@ assets/ licenses/      아이콘, 외부 라이선스 원문
 ## 검증
 
 - 녹음·저장 변경: 실제 WAV를 다시 읽는 테스트로 샘플, 종료 직전 데이터, 오류 시 보존을 확인한다.
-- UI 변경: Windows Tk 테스트로 단축키, 상태 전환, 종료 선택을 확인한다.
+- UI 변경: Windows Python에서 Qt offscreen 테스트(`QT_QPA_PLATFORM=offscreen`)로 단축키, 상태 전환, 종료 선택을 확인하고, 화면은 offscreen 캡처로 눈으로 확인한다. `tests/legacy`의 옛 Tk 화면은 컨트롤러 회귀 테스트용으로만 남는다.
 - 배포 변경: `build.bat`가 EXE를 만들고 `scripts/package_release.py`가 고지 원문, DLL 포함, ASIO 제외를 검증한다.
 - 아이콘과 DLL 경로는 소스 실행과 PyInstaller 추출 경로(`sys._MEIPASS`)를 모두 처리한다.
 
@@ -102,17 +106,17 @@ assets/ licenses/      아이콘, 외부 라이선스 원문
 
 1. **실제 경로를 따라 그린다.** 신호가 출발한 곳부터 처리 단계, Windows 장치, 확인 가능한 마지막 목적지까지 방향 화살표로 연결한다. 하나의 지도에 통합한다. 설정이 적은 장치와 중간 단계는 작게, 사용자가 조절하는 입력 수치는 크게 그린다.
 2. **상태의 근거를 구분한다.** 선택한 출력은 다음 모니터링 대상이다. 현재 열린 모니터와 미리듣기 장치, Windows 활성 세션, 장치 목록과 기본 출력으로 지도 경로를 정한다. 신호가 잠깐 조용해져도 열린 연결을 지우지 않는다. Windows에서 알 수 없는 물리적 연결은 사용자가 지정한 구성으로만 표현한다. 입력을 연 앱이 상대에게 실제로 전달했는지는 알 수 없다.
-3. **색과 모양을 함께 쓴다.** 활성 장치는 채운 원과 실선, 대기는 빈 원과 점선, 분리는 회색과 사선 표시로 구분한다. 음소거와 조회 실패도 글자로 표시한다. 선이 교차할 때는 틈을 두고, 합쳐지는 선과 구분한다.
+3. **색과 모양을 함께 쓴다.** 노선 색은 역할이 고정이다(목소리 초록, Chrome·앱 파랑, 가상 마이크 주황, 최종 입력 듣기 보라). 활성 역은 노선 색으로 채운 원과 실선, 대기는 빈 원과 회색 점선(운행 중지), 분리는 회색과 사선 표시로 구분한다. 운행 중인 선에는 진행 방향 표시를 넣는다. 음소거와 조회 실패도 글자로 표시한다. 선이 교차할 때는 틈을 두고, 합쳐지는 선과 구분한다.
 4. **분기와 우회를 보존한다.** 동시에 보내는 대상마다 선을 하나씩 그린다. 우회한 하드웨어는 회색으로 경로 밖에 둔다. 소프트웨어 처리와 미리듣기는 실제 가동할 때만 전용 노드 또는 선을 그린다. 장치가 빠지면 남아 있던 활성 선과 클릭 대상도 정리한다. 다시 연결하면 현 상태를 다시 읽는다.
 5. **표시가 송출을 켜지 않는다.** 지도 갱신은 사용자의 장치 선택과 송출 상태를 임의로 변경하지 않는다. 미리듣기는 꺼진 상태로 시작한다. 음성·공유·미리듣기 중지와 앱 종료 시 관련 스트림을 닫는다.
-6. **변경을 검증한다.** 경로 선택은 `tests/test_routes.py`, Windows Tk의 노드·선 방향·중복·해제 및 오디오 복사는 `tests/test_console.py`에서 검증한다. 장치 교체, 실패, 무음, 음소거, 창 최소 크기를 포함하고 실제 장치에서 확인한 범위를 보고한다.
+6. **변경을 검증한다.** 경로 선택은 `tests/test_routes.py`, 역·구간·클릭·해제는 `tests/test_metro.py`, 오디오 복사는 `tests/test_console.py`에서 검증한다. 장치 교체, 실패, 무음, 음소거, 창 최소 크기를 포함하고 실제 장치에서 확인한 범위를 보고한다.
 
 | 동작 | 표시할 경로 |
 | --- | --- |
 | 입력 장치 | 마이크 → 입력 장치(하드웨어 이름) → 보정 → 선택한 대상. |
 | 오토튠 | 입력 장치와 출력 분기 사이에 오토튠 노드를 둔다. VER1~3 ON/MAX면 노드를 지나고, OFF·SELF면 노드를 회색으로 남기고 위로 돌아가는 우회선(`tune-bypass`)을 그린다. 튠 버튼은 마이크를 끄지 않는다(끄기는 `toggle_monitor`). |
 | 마이크 꺼짐 | Chrome이 재생 중인 장치가 있으면 그 경로, 없으면 '내 목소리 듣기'에서 고른 장치를 대기로, 그것도 없으면 Windows 기본 출력을 그린다. |
-| 출력 줄 | Windows 뒤에 장치 노드를 최대 둘 둔다. 첫 줄은 내 목소리의 장치, 둘째 줄은 Chrome이 재생 중인 다른 장치, 없으면 소리가 나는 장치(기본 출력 먼저), 없으면 기본 출력, 없으면 마이크와 같은 기기의 출력이다(`routes.second_lane`). 장치 미터가 −60 dBFS를 넘고 음소거가 아니면 초록으로 켜고 Windows 노드도 켠다. Edge·게임처럼 지도가 추적하지 않는 소리도 이렇게 노드로 드러난다. 상세는 역할 · 상태("기본 출력 · 재생 중", "내 목소리 · 대기", "음소거")다. Windows 노드에는 "기본 · 장치"를 쓴다. 목소리는 오토튠에서 Windows 위를 넘어 첫 줄 장치로 바로 가는 별도 선(`edge=local`)이고, Windows → 장치 선(`edge=win0/1`)은 다른 앱 소리다. 기본 출력이거나 Chrome이 보내거나 목소리 없이 소리가 나면 켠다. 선을 누르면 연결이 독립적으로 바뀐다: 목소리·가상 마이크·공유는 각 버튼과 같고, Windows → 장치는 그 장치를 기본 출력으로 만든다(라디오). 켜진 기본 출력 선은 끌 수 없다고 알린다(Windows는 출력 없음을 지원하지 않음). |
+| 출력 줄 | Windows 뒤에 장치 노드를 최대 둘 둔다. 첫 줄은 내 목소리의 장치, 둘째 줄은 Chrome이 재생 중인 다른 장치, 없으면 소리가 나는 장치(기본 출력 먼저), 없으면 기본 출력, 없으면 마이크와 같은 기기의 출력이다(`routes.second_lane`). 장치 미터가 −60 dBFS를 넘고 음소거가 아니면 역을 켜고(들어오는 노선 색으로 채움: 내 목소리 초록, Windows를 거친 다른 앱 파랑, 지도가 추적하지 않는 소리는 흰색) Windows 노드도 켠다. Edge·게임처럼 지도가 추적하지 않는 소리도 이렇게 노드로 드러난다. 상세는 역할 · 상태("기본 출력 · 재생 중", "내 목소리 · 대기", "음소거")다. Windows 노드에는 "기본 · 장치"를 쓴다. 목소리는 오토튠에서 Windows 위를 넘어 첫 줄 장치로 바로 가는 별도 선(`edge=local`)이고, Windows → 장치 선(`edge=win0/1`)은 다른 앱 소리다. 기본 출력이거나 Chrome이 보내거나 목소리 없이 소리가 나면 켠다. 선을 누르면 연결이 독립적으로 바뀐다: 목소리·가상 마이크·공유는 각 버튼과 같고, Windows → 장치는 그 장치를 기본 출력으로 만든다(라디오). 켜진 기본 출력 선은 끌 수 없다고 알린다(Windows는 출력 없음을 지원하지 않음). |
 | Chrome | 일반 재생과 가상 마이크 공유를 분리한다. 실제 증폭되는 재생 경로에만 Volume Booster를 넣는다. |
 | 가상 마이크 | 입력을 연 외부 앱까지 표시한다. 송출은 꺼져 있고 앱만 열어 둔 경우도 구분한다. |
 | 최종 입력 듣기 | CABLE Output → Windows → 현재 출력 장치. 듣기 선은 켰을 때만 표시하고, Audio Tower 자신은 외부 수신 앱에서 제외한다. 기존 목소리 직접 듣기와 중복하지 않는다. |

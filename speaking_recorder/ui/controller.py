@@ -14,6 +14,7 @@ from ..core.devices import microphone_choices, output_choices
 from ..core.monitor import Monitor
 from ..core.recorder import Recorder, RecordingResult
 from ..core.takes import companions
+from ..qtui.song import LISTEN_OFF, SELF, SongView
 from ..windows import (
     desktop_folder,
     microphone_access_issue,
@@ -22,7 +23,6 @@ from ..windows import (
     settings_file,
     stop_playback,
 )
-from .song import LISTEN_OFF, SELF, SongView
 
 # Input-clipping warning on the status line (it covers the status for CLIP_HOLD seconds).
 CLIP_WARNING = "입력이 너무 커요 · 오인페 GAIN을 낮춰 주세요"
@@ -126,7 +126,7 @@ class RecorderApp:
         for key in ("F5", "F1", "Escape"):
             root.bind(f"<{key}>", lambda event, action=key: self.run_shortcut(action))
         if open_console:
-            from .console import Console
+            from ..qtui.console import Console
 
             self.console = Console(self)
         self.refresh_devices()
@@ -164,7 +164,7 @@ class RecorderApp:
         return "break"
 
     def show_shortcuts(self):
-        from tkinter import messagebox
+        from .dialogs import messagebox
 
         messagebox.showinfo(
             "단축키 안내",
@@ -189,7 +189,7 @@ class RecorderApp:
         )
 
     def show_warning(self, title, message):
-        from tkinter import messagebox
+        from .dialogs import messagebox
 
         messagebox.showwarning(title, message, parent=self.root)
 
@@ -341,7 +341,7 @@ class RecorderApp:
         self.update_buttons()
 
     def toggle_monitor(self):
-        from tkinter import messagebox
+        from .dialogs import messagebox
 
         if self.monitor is None:
             return
@@ -408,7 +408,7 @@ class RecorderApp:
         the tuner and keeps the mic going dry, as SELF. These buttons never switch the mic off:
         only toggle_monitor (송출·듣기 중지) does. Without the tuner DLL it only switches plain
         listening on and off."""
-        from tkinter import messagebox
+        from .dialogs import messagebox
 
         if self.monitor is None:
             return
@@ -462,7 +462,7 @@ class RecorderApp:
             pass
 
     def key_changed(self, key):
-        from tkinter import messagebox
+        from .dialogs import messagebox
 
         # SELF listens on mode3 at level 0 (dry); it is not an engine of its own.
         version = tune.VER3 if self.autotune_version == SELF else self.autotune_version
@@ -479,7 +479,7 @@ class RecorderApp:
         return self.out_of_key and key is not None
 
     def out_of_key_changed(self, on: bool):
-        from tkinter import messagebox
+        from .dialogs import messagebox
 
         version = tune.VER3 if self.autotune_version == SELF else self.autotune_version
         previous, self.out_of_key = self.out_of_key, on
@@ -492,7 +492,7 @@ class RecorderApp:
             messagebox.showerror("튠 모드 변경 실패", str(exc), parent=self.root)
 
     def mix_changed(self, on: bool):
-        from tkinter import messagebox
+        from .dialogs import messagebox
 
         version = tune.VER3 if self.autotune_version == SELF else self.autotune_version
         previous, self.mix = self.mix, on
@@ -548,7 +548,7 @@ class RecorderApp:
         stop_playback()
 
     def start(self):
-        from tkinter import messagebox
+        from .dialogs import messagebox
 
         if self.state != "idle" or self.view.mic.current() < 0:
             return
@@ -613,7 +613,7 @@ class RecorderApp:
 
     def poll(self):
         self.view.library.poll()
-        from tkinter import messagebox
+        from .dialogs import messagebox
 
         try:
             devices, default, error = self.device_events.get_nowait()
@@ -708,7 +708,7 @@ class RecorderApp:
         self.poll_id = self.root.after(50, self.poll)
 
     def finish(self, result: RecordingResult):
-        from tkinter import messagebox
+        from .dialogs import messagebox
 
         if self.recorder.thread.is_alive():
             self.root.after(10, lambda: self.finish(result))
@@ -794,7 +794,7 @@ class RecorderApp:
             self.update_buttons()
 
     def open_folder(self):
-        from tkinter import messagebox
+        from .dialogs import messagebox
 
         try:
             folder = (
@@ -807,7 +807,7 @@ class RecorderApp:
             messagebox.showerror("폴더 열기 실패", str(exc), parent=self.root)
 
     def change_folder(self):
-        from tkinter import filedialog, messagebox
+        from .dialogs import filedialog, messagebox
 
         selected = filedialog.askdirectory(
             title="녹음 저장 위치 선택", initialdir=str(self.folder), parent=self.root
@@ -832,7 +832,7 @@ class RecorderApp:
         self.update_buttons()
 
     def play(self):
-        from tkinter import messagebox
+        from .dialogs import messagebox
 
         if self.state != "idle" or self.last_file is None:
             return
@@ -842,7 +842,7 @@ class RecorderApp:
             messagebox.showerror("재생 실패", str(exc), parent=self.root)
 
     def on_close(self):
-        from tkinter import messagebox
+        from .dialogs import messagebox
 
         if self.state in ("starting", "recording"):
             answer = messagebox.askyesnocancel(

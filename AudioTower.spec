@@ -4,7 +4,8 @@ from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('assets/audio-tower.ico', 'assets'), ('LICENSE', '.'),
+datas = [('assets/audio-tower.ico', 'assets'), ('assets/fonts/*.otf', 'assets/fonts'),
+         ('assets/icons/*.svg', 'assets/icons'), ('LICENSE', '.'),
          ('THIRD_PARTY_NOTICES.md', '.'), ('licenses', 'licenses')]
 # Tune DSP and low-latency monitor (vocal-tune-engine, see docs/architecture.md).
 binaries = [('speaking_recorder/tune/ta_tune.dll', 'tune')]
@@ -26,13 +27,22 @@ a = Analysis(
     runtime_hooks=[],
     # sounddevice imports NumPy only if present; the app does not use it (it would double
     # the EXE and its start-up time).
-    excludes=['numpy'],
+    # The UI is Qt; Tk only remains for the legacy test views.
+    excludes=['numpy', 'tkinter', '_tkinter', 'PySide6.QtNetwork'],
     noarchive=False,
     optimize=0,
 )
 # Hooks may discover ASIO as well; filter after Analysis to cover both paths.
 a.binaries = [entry for entry in a.binaries if 'asio' not in entry[0].lower()]
 a.datas = [entry for entry in a.datas if 'asio' not in entry[0].lower()]
+# Qt parts the widgets UI never loads; each one is unpacked on every start of the one-file EXE.
+# Kept: qwindows (platform), qsvg (stylesheet icons), qico (window icon), qmodernwindowsstyle.
+UNUSED_QT = ('opengl32sw', 'qt6network', 'qtnetwork', 'qdirect2d', 'qoffscreen', 'qminimal',
+             'qtiff', 'qwebp', 'qgif', 'qjpeg', 'qicns', 'qtga', 'qwbmp', 'qpdf',
+             'networkinformation', 'tls', 'translations', 'qt6pdf', 'qt6qml', 'qt6quick',
+             'qt6virtualkeyboard')
+a.binaries = [e for e in a.binaries if not any(n in e[0].lower() for n in UNUSED_QT)]
+a.datas = [e for e in a.datas if not any(n in e[0].lower() for n in UNUSED_QT)]
 pyz = PYZ(a.pure)
 
 exe = EXE(
