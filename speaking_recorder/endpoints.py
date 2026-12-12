@@ -1,4 +1,4 @@
-"""Read Windows Core Audio endpoint meters, mute, volume and device roles on the Tk thread."""
+"""Read Windows Core Audio endpoint meters, mute, volume and device roles on the UI thread."""
 
 import ctypes as c
 import uuid
@@ -78,10 +78,6 @@ def describe(device):
                     hardware=prop(store, INTERFACE, 2) or "",
                     form=prop(store, FORM_FACTOR, 0),
                     container=prop(store, CONTAINER, 2) or "")
-
-
-def friendly_name(device):
-    return describe(device)["name"]
 
 
 POLICY_CONFIG = "870AF99C-171D-4F9E-AF0D-E63DF40C2BC9"  # CLSID_PolicyConfigClient

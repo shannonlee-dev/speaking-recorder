@@ -413,7 +413,7 @@ class GuiTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == "win32", "Windows Tk required")
 class LegacyModeTests(unittest.TestCase):
-    """The launcher and English mode stay on Tk (tests/legacy). Runs before ModeTests, whose
+    """English mode exercises the controller on Tk (tests/legacy). Runs before ModeTests, whose
     QApplication would send ui.dialogs to Qt."""
 
     def setUp(self):
@@ -449,37 +449,6 @@ class LegacyModeTests(unittest.TestCase):
         # Collect Tk cycles on the owning thread; a worker thread's GC would crash Tcl.
         self.__dict__.pop("root", None)
         gc.collect()
-
-    def test_launcher_click_hands_over_chosen_mode_and_cleans_up(self):
-        from legacy import ENGLISH
-        from legacy.launcher import ModeLauncher
-
-        from speaking_recorder.config import SONG
-
-        chosen = []
-        launcher = ModeLauncher(self.root, chosen.append)
-        self.root.deiconify()
-        for _ in range(5):
-            self.root.update()
-        x, y = self.root.winfo_rootx(), self.root.winfo_rooty()
-        middle_x = x + self.root.winfo_width() / 2
-        middle_y = y + self.root.winfo_height() / 2
-        self.assertLess(abs(middle_x - self.root.winfo_screenwidth() / 2), 80)
-        self.assertLess(abs(middle_y - self.root.winfo_screenheight() / 2), 120)
-        width = launcher.canvas.winfo_width()
-        launcher.canvas.event_generate("<Motion>", x=width - 10, y=50)
-        self.assertIs(launcher.hover, SONG)
-        launcher.canvas.event_generate("<ButtonRelease-1>", x=width - 10, y=50)
-        self.assertEqual(chosen, [SONG])
-        self.assertIsNone(launcher.canvas)
-        self.assertEqual(self.root.winfo_children(), [])
-        launcher = ModeLauncher(self.root, chosen.append)
-        self.root.update()
-        self.root.focus_force()
-        self.root.update()
-        self.root.event_generate("<Key-1>")
-        self.root.update()
-        self.assertEqual(chosen, [SONG, ENGLISH])
 
     def test_english_mode_records_into_its_own_folder(self):
         from legacy import ENGLISH

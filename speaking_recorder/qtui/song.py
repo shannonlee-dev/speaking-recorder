@@ -63,7 +63,6 @@ LISTEN_OFF = "출력 꺼짐  ·  VER1~3을 눌러 시작하세요"
 SELF = 0
 VERSION_LABELS = {1: "튠 VER1", 2: "VER2", 3: "VER3", SELF: "SELF"}
 VERSION_MARKS = {1: "1", 2: "2", 3: "3", SELF: "S"}  # the letter in each line badge
-STAGE_TITLES = {1: "H A R D   T U N E", 2: "V E R 2", 3: "V E R 3"}
 PITCH_TARGETS = {1: "하드튠", 2: "VER2", 3: "VER3"}
 CLIPPING = "입력이 너무 커요"  # the controller's clipping warning starts with this
 
@@ -794,11 +793,6 @@ class SongView:
             self.stop_button.invoke()
         else:
             self.start_button.invoke()
-
-    def stage_title(self) -> str:
-        if not self.autotune_level:
-            return ""
-        return STAGE_TITLES[self.autotune_version] + ("   M A X" if self.autotune_level == 2 else "")
 
     def _draw(self, p: QPainter, c: _Canvas):
         w, h = c.width(), c.height()
