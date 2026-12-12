@@ -261,7 +261,8 @@ class SongView:
         self.open_folder_button = self.library.folder_button
         self.open_folder_button.configure(command=actions["open_folder"])
 
-        width, height = round(1360 * self.scale), round(700 * self.scale)
+        # Wide enough that the sound map leads; center_window clamps it to the screen.
+        width, height = round(1840 * self.scale), round(940 * self.scale)
         root.update_idletasks()
         width = max(width, root.winfo_reqwidth())
         height = max(height, root.winfo_reqheight())

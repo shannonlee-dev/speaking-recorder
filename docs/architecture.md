@@ -43,6 +43,9 @@ assets/ licenses/      아이콘, 외부 라이선스 원문
 ## 소리 지도와 믹서
 
 - `endpoints.py`는 Windows Core Audio에서 활성 입출력 장치, 역할, 피크, 음량과 음소거를 읽는다. 장치 객체는 Tk 스레드에서만 보관하고 해제한다.
+- 장치는 이름을 해석하지 않고 Windows 속성으로 알아본다. 노드 제목은 하드웨어 이름(`PKEY_DeviceInterface_FriendlyName`, 중복 번호 `2- ` 제거)이고, HDMI·S/PDIF처럼 한 칩의 여러 단자는 엔드포인트 설명을 쓴다. 이어폰·스피커·모니터 표시는 `PKEY_AudioEndpoint_FormFactor`로 정하며, 라인 출력은 그 뒤 연결을 알 수 없으므로 "라인 출력"으로만 쓴다. 마이크와 같은 기기의 출력(오디오 인터페이스, 헤드셋)은 `PKEY_Device_ContainerId`가 같은 장치다(`routes.companion`).
+- 기본 출력 선택은 `endpoints.set_default`가 IPolicyConfig(문서화되지 않았지만 Windows 7부터 같은 인터페이스, EarTrumpet·SoundSwitch와 같은 방식)로 eConsole·eMultimedia 역할만 바꾼다. 통신 역할과 CABLE Input은 건드리지 않는다. 사용자가 고를 때만 바꾸고 자동으로 바꾸지 않는다.
+- '내 목소리 듣기'는 내 목소리를 들을 이어폰만 고른다(CABLE 제외). 가상 마이크만 켠 동안에는 기억만 하고, 동시 출력 중이면 엔진을 그 장치로 옮긴다(`choose_local`).
 - 동시 출력은 DLL v13의 `ta_monitor_start_dual`로 한 번 보정한 소리를 로컬 출력과 CABLE Input에 보낸다. 두 번째 장치는 독립 FIFO로 클록을 보정한다.
 - `chrome.py`는 Chrome 창을 소유한 chrome.exe 핸들을 유지한다. DLL v12의 `ta_loopback_start_process`는 지정 PID 트리만 포함하고 0을 거부한다. `core/stereo.py`는 이 소리를 CABLE Input의 별도 공유 스트림에 쓴다. 튠한 목소리와의 합산은 Windows가 한다. 기존 MR용 전체 루프백과 동시에 시작할 수 없다.
 - `booster.py`는 표준 입출력으로 VolumeBooster.ConsoleHost와 로컬 JSON을 교환한다. 음성 데이터는 주고받지 않는다. 호스트가 출력별 3초 에너지와 앱별 세션을 읽고 증폭 설정을 적용한다. 부모가 종료되어 입력이 닫히면 부스트 엔진이 우회와 음소거를 복구한다.
@@ -106,8 +109,10 @@ assets/ licenses/      아이콘, 외부 라이선스 원문
 
 | 동작 | 표시할 경로 |
 | --- | --- |
-| 오인페 사용 | 마이크 → MiniFuse 1 → 보정 → 선택한 대상. Windows 출력 → MiniFuse 1 → 이어폰 |
-| PC 직결 | Windows → 이어폰. MiniFuse 1은 출력선 밖에 미사용 또는 연결 끊김으로 표시한다. 입력 경로는 별도로 판단한다. |
+| 입력 장치 | 마이크 → 입력 장치(하드웨어 이름) → 보정 → 선택한 대상. |
+| 오토튠 | 입력 장치와 출력 분기 사이에 오토튠 노드를 둔다. VER1~3 ON/MAX면 노드를 지나고, OFF·SELF면 노드를 회색으로 남기고 위로 돌아가는 우회선(`tune-bypass`)을 그린다. 튠 버튼은 마이크를 끄지 않는다(끄기는 `toggle_monitor`). |
+| 마이크 꺼짐 | Chrome이 재생 중인 장치가 있으면 그 경로, 없으면 '내 목소리 듣기'에서 고른 장치를 대기로, 그것도 없으면 Windows 기본 출력을 그린다. |
+| 출력 줄 | Windows 뒤에 장치 노드를 최대 둘 둔다. 첫 줄은 내 목소리의 장치, 둘째 줄은 Chrome이 재생 중인 다른 장치, 없으면 소리가 나는 장치(기본 출력 먼저), 없으면 기본 출력, 없으면 마이크와 같은 기기의 출력이다(`routes.second_lane`). 장치 미터가 −60 dBFS를 넘고 음소거가 아니면 초록으로 켜고 Windows 노드도 켠다. Edge·게임처럼 지도가 추적하지 않는 소리도 이렇게 노드로 드러난다. 상세는 역할 · 상태("기본 출력 · 재생 중", "내 목소리 · 대기", "음소거")다. Windows 노드에는 "기본 · 장치"를 쓴다. 목소리는 오토튠에서 Windows 위를 넘어 첫 줄 장치로 바로 가는 별도 선(`edge=local`)이고, Windows → 장치 선(`edge=win0/1`)은 다른 앱 소리다. 기본 출력이거나 Chrome이 보내거나 목소리 없이 소리가 나면 켠다. 선을 누르면 연결이 독립적으로 바뀐다: 목소리·가상 마이크·공유는 각 버튼과 같고, Windows → 장치는 그 장치를 기본 출력으로 만든다(라디오). 켜진 기본 출력 선은 끌 수 없다고 알린다(Windows는 출력 없음을 지원하지 않음). |
 | Chrome | 일반 재생과 가상 마이크 공유를 분리한다. 실제 증폭되는 재생 경로에만 Volume Booster를 넣는다. |
 | 가상 마이크 | 입력을 연 외부 앱까지 표시한다. 송출은 꺼져 있고 앱만 열어 둔 경우도 구분한다. |
 | 최종 입력 듣기 | CABLE Output → Windows → 현재 출력 장치. 듣기 선은 켰을 때만 표시하고, Audio Tower 자신은 외부 수신 앱에서 제외한다. 기존 목소리 직접 듣기와 중복하지 않는다. |

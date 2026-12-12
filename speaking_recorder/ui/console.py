@@ -7,13 +7,16 @@ from tkinter import messagebox, ttk
 
 from ..booster import AudioHost, db_label
 from ..chrome import ChromeCapture
+from .. import tune
 from ..config import APP_NAME
-from ..core.routes import interface_name, map_output, routes
+from ..core.routes import companion, device_title, is_cable, map_output, routes
+from ..core.routes import outputs as output_devices
 from ..core.stereo import CablePreview, StereoSend, cable_output
-from ..endpoints import Endpoints
+from ..endpoints import Endpoints, set_default
 from .app_mixer import AppMixer
 from .gamebar import GameBar, saved_settings
 from .signal_map import AMBER, BG, BLUE, CORAL, DIM, FACE, LINE, MINT, PANEL, WHITE, Diagram
+from .song import SELF
 from .theme import center_window
 
 
@@ -45,6 +48,7 @@ class Console:
         self.endpoints = None
         self.host = AudioHost() if app.native_audio else None
         self.node_devices = {}
+        self.tune_back = None
         self.app_mixer = None
         self.refresh_at = 0
         self.cable = None
@@ -70,8 +74,9 @@ class Console:
         self.summary.pack(side="right", padx=18)
         tk.Frame(root, bg=LINE, height=1).pack(fill="x")
         self.home = tk.Frame(root, bg=BG, padx=24, pady=14)
-        self.home.columnconfigure(0, weight=2)
-        self.home.columnconfigure(1, minsize=round(362*s), weight=1)
+        # The map takes every extra pixel; the device list keeps a fixed side column.
+        self.home.columnconfigure(0, weight=1)
+        self.home.columnconfigure(1, minsize=round(340*s), weight=0)
         self.home.rowconfigure(0, weight=1)
         main = tk.Frame(self.home, bg=BG, width=round(694*s))
         main.grid(row=0, column=0, sticky="nsew", padx=(0, 22))
@@ -81,7 +86,8 @@ class Console:
         caption(top, "소리 흐름", 15, WHITE, True).pack(side="left")
         self.preview_button = button(top, "최종 입력 듣기", self.toggle_preview)
         self.preview_button.pack(side="right")
-        caption(top, "● 연결   ○ 대기   ⊘ 분리    ·    입력 3초 평균", 9).pack(side="right", padx=12)
+        caption(top, "● 연결   ○ 대기   ⊘ 분리    ·    선을 눌러 켜고 끄기    ·    입력 3초 평균", 9).pack(
+            side="right", padx=12)
         self.explain = caption(main, "", 10, DIM, width=1)
         self.explain.pack(fill="x", pady=(5, 0))
         canvas = tk.Canvas(main, bg=BG, bd=0, highlightthickness=0)
@@ -94,6 +100,13 @@ class Console:
         caption(line, "Windows 장치", 12, WHITE, True).pack(side="left")
         self.refresh = button(line, "새로고침", self.rescan)
         self.refresh.pack(side="right")
+        pick = tk.Frame(panel, bg=PANEL)
+        pick.pack(fill="x", pady=(8, 0))
+        caption(pick, "기본 출력", 10, WHITE, True).pack(side="left", padx=(0, 10))
+        # Where Windows sends every other app (games, Edge, Discord); not my voice.
+        self.default_output = ttk.Combobox(pick, state="readonly", style="Song.TCombobox")
+        self.default_output.pack(side="left", fill="x", expand=True)
+        self.default_output.bind("<<ComboboxSelected>>", lambda _: self.make_default())
         button(panel, "Windows 소리 설정 열기", self.settings).pack(side="bottom", fill="x")
         caption(panel, "장치를 눌러 Windows 음량과 음소거를 조절하세요.", 9).pack(
             side="bottom", pady=7, fill="x")
@@ -127,11 +140,11 @@ class Console:
         self.voice = button(strip, "마이크 켜기", self.toggle_voice, width=12)
         self.voice.grid(row=0, column=3, padx=(12, 0))
         self.mic_gain = self._slider(strip, 0, MINT, 100, 200, self.voice_gain)
-        caption(strip, "보낼 곳").grid(row=1, column=0, sticky="w", pady=10)
+        caption(strip, "내 목소리 듣기").grid(row=1, column=0, sticky="w", pady=10)
+        # The earphones for my voice only; the virtual mic has its own button.
         self.output = ttk.Combobox(strip, state="readonly", width=16, style="Song.TCombobox")
         self.output.grid(row=1, column=1, sticky="ew", padx=(0, 8))
-        self.output.bind("<<ComboboxSelected>>",
-                         lambda _: self.select(self.output, self.view.monitor_output))
+        self.output.bind("<<ComboboxSelected>>", lambda _: self.app.choose_local(self.output.get()))
         dest = tk.Frame(strip, bg=PANEL)
         dest.grid(row=1, column=2, columnspan=2, sticky="e")
         self.local = button(dest, "내 출력 장치", lambda: self.app.toggle_destination(False))
@@ -280,8 +293,14 @@ class Console:
                     button(dialog, "닫기", dialog.destroy).pack(pady=(10, 0))
                     dialog.grab_set()
                     dialog.bind("<Escape>", lambda _: dialog.destroy())
-                elif kind in ("input", "interface", "earphones"):
+                elif kind in ("input", "earphones"):
                     device = self.node_devices.get("mic" if kind == "input" else "local")
+                    if device:
+                        self.device_dialog(device)
+                elif kind == "second":
+                    name = self.diagram.lanes[-1]
+                    rows = self.endpoints.items.values() if self.endpoints else ()
+                    device = next((d for d in rows if not d.capture and d.name == name), None)
                     if device:
                         self.device_dialog(device)
                 elif kind in self.node_devices:
@@ -289,6 +308,95 @@ class Console:
                 else:
                     self.app.show_warning("장치 확인", "연결된 장치를 찾을 수 없습니다.")
                 return
+        # Off the nodes: an edge switches its connection.
+        edge = self.diagram.edge_at(event.x, event.y)
+        if edge:
+            self.toggle_edge(edge)
+
+    def toggle_edge(self, key):
+        """A click on an edge switches that connection, as its button does: a dashed edge
+        turns on, a lit one turns off."""
+        app = self.app
+        if key.startswith("win"):
+            self.route_windows(int(key[3:]))
+        if key == "mic":
+            self.toggle_voice()
+        elif key == "tune":
+            if app.monitor_on:  # the mic stays on either way
+                if app.autotune_level:
+                    self.tune_back = app.autotune_version  # back to it on the next click
+                    app.toggle_listen(SELF)
+                else:
+                    app.toggle_listen(app.autotune_version or self.tune_back or tune.VER1)
+        elif key in ("local", "virtual"):
+            cable = key == "virtual"
+            index = self.view.cable_index if cable else self.view.local_index
+            if app.monitor_on:
+                app.toggle_destination(cable)
+            elif app.state == "idle" and index is not None:
+                # Mic off: start it towards this side only.
+                self.view.monitor_output.current(index)
+                app.dual = False
+                self.toggle_voice()
+        elif key == "share":
+            self.toggle_share()
+        elif key == "preview":
+            self.toggle_preview()
+        self.render()
+
+    def route_windows(self, index):
+        """Windows -> a device: other apps' sound goes there by making it the Windows default.
+        Windows always sends to one default device, so the lit edge cannot be switched off."""
+        lanes = self.diagram.lanes
+        name = lanes[index] if index < len(lanes) else ""
+        rows = self.endpoints.items.values() if self.endpoints else ()
+        row = next((d for d in rows if not d.capture and d.name == name), None)
+        if row is None:
+            self.app.show_warning("장치 확인", "연결된 장치를 찾을 수 없습니다.")
+        elif row.muted:
+            self.set_mute(row, False)
+        elif not row.default:
+            try:
+                set_default(row.key)
+            except OSError as exc:
+                messagebox.showerror("기본 출력 변경 실패", str(exc), parent=self.root)
+            self.refresh_at = 0  # re-read the roles now
+        else:
+            self.app.show_warning(
+                "Windows 출력은 끌 수 없습니다",
+                "아무 장치에도 소리를 보내지 않는 설정은 Windows에서 지원하지 않습니다.\n"
+                f"{device_title(row)}을(를) 기본 출력으로 유지합니다. 다른 장치의 선을 누르면 그쪽으로 옮깁니다.")
+
+    def set_mute(self, row, muted):
+        try:
+            row.apply(row.percent if row.percent is not None else 100, muted)
+        except OSError as exc:
+            self.app.show_warning("음소거를 바꿀 수 없습니다", str(exc))
+
+    def default_choices(self, rows):
+        # CABLE Input would send every app into the virtual mic: never offered.
+        return [d for d in rows if not d.capture and not is_cable(d.name)]
+
+    def update_default(self, rows):
+        choices = self.default_choices(rows)
+        names = [d.name for d in choices]
+        if list(self.default_output["values"]) != names:
+            self.default_output.configure(values=names)
+        current = next((d.name for d in choices if d.default), "")
+        if self.default_output.get() != current:
+            self.default_output.set(current)
+        self.default_output.configure(state="readonly" if names else "disabled")
+
+    def make_default(self):
+        rows = list(self.endpoints.items.values()) if self.endpoints else []
+        row = next((d for d in self.default_choices(rows) if d.name == self.default_output.get()), None)
+        if row is None or row.default:
+            return
+        try:
+            set_default(row.key)
+        except OSError as exc:
+            messagebox.showerror("기본 출력 변경 실패", str(exc), parent=self.root)
+        self.refresh_at = 0  # re-read the roles now; the mic and its engine stay as they are
 
     def device_dialog(self, row):
         if self.host:
@@ -305,26 +413,39 @@ class Console:
         dialog.transient(self.root)
         dialog.resizable(False, False)
         caption(dialog, row.name, 11, WHITE, True, wraplength=380).pack(fill="x")
-        caption(dialog, "이 장치를 쓰는 다른 앱에도 적용됩니다.", 9, AMBER).pack(fill="x", pady=6)
-        volume = tk.Scale(dialog, from_=0, to=100, orient="horizontal", length=360,
-                          bg=PANEL, fg=WHITE, troughcolor=LINE, highlightthickness=0)
-        volume.set(row.percent)
-        volume.pack(fill="x")
+        caption(dialog, "바로 적용되며 이 장치를 쓰는 다른 앱에도 적용됩니다.", 9, AMBER).pack(fill="x", pady=6)
+        original = row.percent, row.muted
         mute = tk.BooleanVar(dialog, value=row.muted)
-        tk.Checkbutton(dialog, text="음소거", variable=mute, bg=PANEL, fg=WHITE,
-                       selectcolor=BG, activebackground=PANEL, activeforeground=WHITE,
-                       font=(FACE, 10)).pack(anchor="w", pady=10)
 
-        def apply():
+        def apply(*_):
+            # Live while dragging or ticking; a failure (device gone) closes the dialog.
+            if not dialog.winfo_exists():
+                return
             try:
                 row.apply(volume.get(), mute.get())
             except OSError as exc:
                 messagebox.showerror("장치 변경 실패", str(exc), parent=dialog)
+                dialog.destroy()
+
+        def cancel():
+            try:
+                row.apply(*original)
+            except OSError:
+                pass
             dialog.destroy()
 
-        button(dialog, "적용", apply).pack(side="right")
-        button(dialog, "취소", dialog.destroy).pack(side="right", padx=8)
-        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        volume = tk.Scale(dialog, from_=0, to=100, orient="horizontal", length=360,
+                          bg=PANEL, fg=WHITE, troughcolor=LINE, highlightthickness=0)
+        volume.set(row.percent)
+        volume.configure(command=apply)  # after set(), so opening changes nothing
+        volume.pack(fill="x")
+        tk.Checkbutton(dialog, text="음소거", variable=mute, command=apply, bg=PANEL, fg=WHITE,
+                       selectcolor=BG, activebackground=PANEL, activeforeground=WHITE,
+                       font=(FACE, 10)).pack(anchor="w", pady=10)
+
+        button(dialog, "닫기", dialog.destroy).pack(side="right")
+        button(dialog, "취소", cancel).pack(side="right", padx=8)
+        dialog.bind("<Escape>", lambda _: cancel())
         dialog.geometry(f"+{self.root.winfo_rootx()+140}+{self.root.winfo_rooty()+110}")
         dialog.grab_set()
 
@@ -485,12 +606,19 @@ class Console:
             self.app_mixer.update()
         if not self.home.winfo_manager():
             return
-        for dest, source in ((self.mic, v.mic), (self.output, v.monitor_output)):
+        for dest, source in ((self.mic, v.mic),):
             if dest["values"] != source["values"]:
                 dest.configure(values=source["values"])
             if dest.get() != source.get():
                 dest.set(source.get())
             dest.configure(state=source["state"])
+        earphones = [name for _, name in app.outputs if not app.is_cable(name)]
+        if list(self.output["values"]) != earphones:
+            self.output.configure(values=earphones)
+        shown = app.local_output if app.local_output in earphones else ""
+        if self.output.get() != shown:
+            self.output.set(shown)
+        self.output.configure(state=v.monitor_output["state"] if earphones else "disabled")
         if self.mic_gain.get() != v.monitor_volume.get():
             self.mic_gain.set(v.monitor_volume.get())
         self.mic_gain.readout.configure(text=db_label(app.monitor.output_db()) if live else "꺼짐")
@@ -498,6 +626,7 @@ class Console:
         self.voice.configure(text="마이크 끄기" if live else "마이크 켜기")
         self.share.configure(text="공유 끄기" if sharing else "공유 켜기")
         rows = list(self.endpoints.items.values()) if self.endpoints else []
+        self.update_default(rows)
         cable = next((d for d in rows if d.capture and d.name.lower().startswith("cable output")), None)
         available = self.cable is not None and cable is not None
         switch(self.voice, live, MINT, live or (enabled and bool(app.outputs)))
@@ -530,11 +659,13 @@ class Console:
             hint = "받는 앱의 입력을 CABLE Output으로 고르세요." + (
                 "   현재 기본 통신 마이크입니다." if cable and cable.comms else "")
         else:
-            hint = "보낼 곳을 두 개 모두 선택할 수 있어요. 파란 선은 Chrome 소리입니다."
+            hint = "내 목소리 듣기와 가상 마이크를 함께 켤 수 있어요. 파란 선은 Chrome 소리입니다."
         self.explain.configure(text=hint)
         effect = {0: "보정 없음", 1: "하드튠", 2: "클래식", 3: "보컬 믹스"}[app.autotune_version]
         if not app.autotune_level:
             effect = "보정 없음"
+        elif app.autotune_level == 2:
+            effect += " MAX"
         local = (app.outputs[v.local_index][1] if v.local_index is not None else "")
         selected = local.split(" (마이크와 같은 장치)")[0].removesuffix(" (기본)")
         mic = v.mic.get().removesuffix(" (기본)")
@@ -546,7 +677,7 @@ class Console:
         local_name = map_output(state, selected, outputs, default, monitoring) if self.endpoints else selected
         if self.preview.active:
             local_name = self.preview.target
-        present = any(interface_name(name) for name in outputs)
+        devices = output_devices(rows)
         missing_output = bool(self.endpoints and selected and selected not in outputs)
         self.node_devices.clear()
         cable_target = None
@@ -571,19 +702,24 @@ class Console:
                self.preview.active or (enabled and available and "local" in self.node_devices))
         self.paths = routes(state, local_name)
         self.local.configure(text="출력 분리됨" if missing_output else
-                             "오인페 → 이어폰" if interface_name(selected) else "내 출력 장치")
+                             "내 출력 장치")
         if missing_output:
             self.local.configure(state="disabled")
-            self.explain.configure(text="선택한 출력이 분리됐습니다. 마이크를 들으려면 보낼 곳에서 다른 장치를 선택하세요.")
+            self.explain.configure(text="선택한 출력이 분리됐습니다. 마이크를 들으려면 내 목소리 듣기에서 다른 장치를 선택하세요.")
         if self.paths.direct:
             self.explain.configure(text="Chrome이 가상 마이크로 직접 재생 중입니다. 공유를 꺼도 소리가 들어갈 수 있어요.")
         elif self.paths.other and not self.paths.local:
             self.explain.configure(text="Chrome 재생 장치    " + " · ".join(self.paths.other))
         if self.preview.active:
             self.explain.configure(text="CABLE Output을 그대로 듣는 중입니다. Chrome 원래 소리도 함께 들릴 수 있어요.")
-        missing_mic = bool(self.endpoints and interface_name(mic) and
-                           not any(d.capture and interface_name(d.name) for d in rows))
-        self.diagram.draw(self.node_devices["mic"].name if "mic" in self.node_devices else mic,
+        # The app's mic labels are shortened ("USB 마이크"), so a mic that never matched an
+        # endpoint proves nothing: only one seen in Windows and then gone counts as unplugged.
+        if "mic" in self.node_devices:
+            self.mic_seen = mic
+        missing_mic = bool(self.endpoints and mic and mic == getattr(self, "mic_seen", None)
+                           and "mic" not in self.node_devices)
+        mic_row = self.node_devices.get("mic")
+        self.diagram.draw(device_title(mic_row) if mic_row else mic,
                           local_name,
                           audible, virtual, music,
                           v.level if live else 0, self.stereo.peak, cable.level if cable else 0,
@@ -595,7 +731,9 @@ class Console:
                                                             self.node_devices["local"].percent == 0),
                           bool(cable and (cable.muted or cable.percent == 0)),
                           app.monitor.peak_db() if live else None, live,
-                          interface_present=present, missing_mic=missing_mic,
-                          missing_output=missing_output, preview=self.preview.active)
+                          missing_mic=missing_mic,
+                          missing_output=missing_output, preview=self.preview.active,
+                          tuned=bool(app.autotune_level), default_output=default,
+                          devices=devices, partner=companion(mic_row, devices))
         self.diagram.devices(rows)
 

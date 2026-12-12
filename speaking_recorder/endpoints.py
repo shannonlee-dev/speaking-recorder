@@ -46,18 +46,62 @@ def device_id(device):
         ole.CoTaskMemFree(value)
 
 
-def friendly_name(device):
-    # PKEY_Device_FriendlyName / VT_LPWSTR
-    key = c.create_string_buffer(uuid.UUID("a45c254e-df1c-4efd-8020-67d146a850e0").bytes_le
-                                 + (14).to_bytes(4, "little"))
+def prop(store, fmtid, pid):
+    """One PROPVARIANT from an endpoint's property store: text, number or GUID, else None."""
+    key = c.create_string_buffer(uuid.UUID(fmtid).bytes_le + pid.to_bytes(4, "little"))
     value = c.create_string_buffer(24)
+    call(store, 5, key, value)
+    try:
+        kind = c.c_ushort.from_buffer(value).value
+        if kind == 31:  # VT_LPWSTR
+            return c.wstring_at(P.from_buffer(value, 8))
+        if kind == 19:  # VT_UI4
+            return c.c_uint.from_buffer(value, 8).value
+        if kind == 72:  # VT_CLSID
+            return str(uuid.UUID(bytes_le=c.string_at(P.from_buffer(value, 8).value, 16)))
+        return None
+    finally:
+        ole.PropVariantClear(value)
+
+
+DEVICE = "a45c254e-df1c-4efd-8020-67d146a850e0"  # PKEY_Device_*: 14 friendly name, 2 description
+INTERFACE = "026e516e-b814-414b-83cd-856d6fef4822"  # PKEY_DeviceInterface_FriendlyName: hardware
+FORM_FACTOR = "1da5d803-d492-4edd-8c23-e0c0ffee7f0e"  # PKEY_AudioEndpoint_FormFactor
+CONTAINER = "8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c"  # PKEY_Device_ContainerId: one physical device
+
+
+def describe(device):
+    """What Windows itself says about an endpoint, so nothing depends on parsing its name."""
     with interface(device, 4, c.c_int(0)) as store:
-        call(store, 5, key, value)
-        try:
-            return (c.wstring_at(P.from_buffer(value, 8))
-                    if c.c_ushort.from_buffer(value).value == 31 else "Windows Audio")
-        finally:
-            ole.PropVariantClear(value)
+        return dict(name=prop(store, DEVICE, 14) or "Windows Audio",
+                    description=prop(store, DEVICE, 2) or "",
+                    hardware=prop(store, INTERFACE, 2) or "",
+                    form=prop(store, FORM_FACTOR, 0),
+                    container=prop(store, CONTAINER, 2) or "")
+
+
+def friendly_name(device):
+    return describe(device)["name"]
+
+
+POLICY_CONFIG = "870AF99C-171D-4F9E-AF0D-E63DF40C2BC9"  # CLSID_PolicyConfigClient
+IPOLICY_CONFIG = "F8679F50-850A-41CF-9C72-430F290290C8"
+
+
+def set_default(key, roles=(0, 1)):
+    """Make an endpoint the Windows default for eConsole and eMultimedia, as Settings does.
+    IPolicyConfig is undocumented but unchanged since Windows 7 (EarTrumpet and SoundSwitch
+    use it): 3 IUnknown slots and 10 methods before SetDefaultEndpoint at slot 13."""
+    config = P()
+    result = ole.CoCreateInstance(guid(POLICY_CONFIG), None, 1, guid(IPOLICY_CONFIG),
+                                  c.byref(config))
+    if result < 0:
+        raise OSError(f"Windows Audio 0x{result & 0xffffffff:08X}")
+    try:
+        for role in roles:
+            call(config, 13, c.c_wchar_p(key), c.c_int(role))
+    finally:
+        release(config)
 
 
 def activate(device, iid):
@@ -80,6 +124,11 @@ class Endpoint:
     level: float = 0
     percent: int | None = None
     muted: bool = False
+    key: str = ""  # Windows endpoint ID
+    description: str = ""  # e.g. 헤드폰, Main Left/Right, LG ULTRAGEAR
+    hardware: str = ""  # e.g. JBL Tour Pro 3, 2- MiniFuse 1 Start
+    form: int | None = None  # EndpointFormFactor
+    container: str = ""  # same for every endpoint of one physical device
 
     def sample(self):
         peak, gain, mute = c.c_float(), c.c_float(), c.c_int()
@@ -94,10 +143,14 @@ class Endpoint:
     def apply(self, percent, muted):
         if not self.volume:
             raise OSError("장치 연결을 확인하세요.")
+        # Remember what was sent: a live slider can return to the old value before the next
+        # sample, and that move must still reach Windows.
         if percent != self.percent:
             call(self.volume, 7, c.c_float(max(0, min(100, percent)) / 100), None)
+            self.percent = percent
         if muted != self.muted:
             call(self.volume, 14, c.c_int(muted), None)
+            self.muted = muted
 
     def close(self):
         release(self.meter)
@@ -136,11 +189,15 @@ class Endpoints:
                         key = device_id(device)
                         seen.add(key)
                         if key not in self.items:
+                            info = describe(device)
                             self.items[key] = Endpoint(
-                                friendly_name(device), bool(flow),
+                                info["name"], bool(flow),
                                 activate(device, "C02216F6-8C67-4B5B-9D00-D008E73E0064"),
-                                activate(device, "5CDF2C82-841E-4546-9722-0CF74078229A"))
+                                activate(device, "5CDF2C82-841E-4546-9722-0CF74078229A"),
+                                description=info["description"], hardware=info["hardware"],
+                                form=info["form"], container=info["container"])
                         row = self.items[key]
+                        row.key = key
                         row.default, row.comms = key == default, key == comms
         for key in self.items.keys() - seen:
             self.items.pop(key).close()
