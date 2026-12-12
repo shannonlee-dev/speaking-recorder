@@ -679,7 +679,9 @@ class ModeTests(unittest.TestCase):
         song.toggle_listen()
         self.assertEqual(song.autotune_level, 0)
         self.assertEqual(song.view.listen_buttons[1].cget("text"), "OFF")
-        self.assertFalse(song.monitor_on, "OFF stops listening")
+        self.assertTrue(song.monitor_on, "tune OFF bypasses the tuner; the mic keeps going")
+        self.assertEqual(song.autotune_version, ui_app.SELF)
+        self.assertEqual(song.view.listen_buttons[ui_app.SELF].cget("text"), "ON")
         song.shutdown()
 
     def test_muting_the_monitor_mid_take_keeps_the_native_capture_alive(self):
@@ -700,8 +702,7 @@ class ModeTests(unittest.TestCase):
         self.assertTrue(song.recording_via_monitor)
         while song.state != "recording" and time.monotonic() < deadline + 5:
             self.root.update()
-        song.toggle_listen()
-        song.toggle_listen()  # ON -> MAX -> OFF during the take: mute only
+        song.toggle_monitor()  # stop listening during the take: mute only
         self.assertFalse(song.monitor_on)
         self.assertTrue(native.running)
         self.assertEqual(native.calls[-1], ("gain", 0.0))
@@ -710,15 +711,14 @@ class ModeTests(unittest.TestCase):
             self.root.update()
         self.assertFalse(song.view.pitch_live, "muted mid-take: no live pitch either")
         starts = sum(1 for call in native.calls if call[0] == "start")
-        song.toggle_listen()  # OFF -> ON again mid-take: un-mute, never restart
+        song.toggle_monitor()  # listen again mid-take: un-mute, never restart
         self.assertTrue(song.monitor_on)
         self.assertTrue(native.running)
         self.assertEqual(sum(1 for call in native.calls if call[0] == "start"), starts)
         self.assertEqual(native.calls[-1][0], "gain")
         self.assertGreater(native.calls[-1][1], 0)
         self.assertEqual(song.tune_take, 1, "the take keeps the level it started with")
-        song.toggle_listen()
-        song.toggle_listen()  # back to OFF so the engine is released after the take
+        song.toggle_monitor()  # stop again so the engine is released after the take
         song.stop()
         while song.state != "idle" and time.monotonic() < deadline + 10:
             self.root.update()
@@ -764,8 +764,7 @@ class ModeTests(unittest.TestCase):
         self.assertLess(view.canvas.winfo_rootx(), view.pitch_canvas.winfo_rootx())
         self.assertLess(view.pitch_canvas.winfo_rootx(), view.library.frame.winfo_rootx())
         self.assertGreater(len(view.pitch_history), 3)
-        song.toggle_listen()
-        song.toggle_listen()  # ON -> MAX -> OFF
+        song.toggle_monitor()  # stop listening
         self.root.update()
         time.sleep(0.1)
         self.root.update()
@@ -843,6 +842,38 @@ class ModeTests(unittest.TestCase):
             self.assertTrue(song.monitor_on)
             song.toggle_destination(False)
             self.assertFalse(song.monitor_on)
+
+    def test_choosing_my_earphones_never_touches_the_virtual_mic(self):
+        from test_monitor import FakeNative
+        from unittest.mock import Mock
+        song = self.song_app()
+        native = FakeNative()
+        native.start_dual = Mock(side_effect=lambda *args: setattr(native, "running", True))
+        song.monitor.native = native
+        outputs = [(0, "Headphones"), (1, "CABLE Input"), (2, "Speakers")]
+        devices = [dict(name=name, hostapi=0, max_input_channels=1) for _, name in outputs]
+        with patch.object(ui_app, "output_choices", return_value=(outputs, 0)):
+            song.refresh_outputs()
+        with patch.object(song.audio, "query_devices", return_value=devices):
+            song.toggle_listen(2)
+            song.toggle_destination(True)
+            self.assertTrue(song.dual and song.monitor_on)
+            song.choose_local("Speakers")  # both outputs: restart onto the new earphones
+            self.assertTrue(song.dual and song.monitor_on)
+            self.assertEqual(native.start_dual.call_args.args, ("Headphones", "Speakers", "CABLE Input"))
+            song.toggle_destination(False)  # my earphones off: the virtual mic alone
+            self.assertFalse(song.dual)
+            self.assertEqual(song.view.monitor_output.current(), 1)
+            calls = len(native.calls)
+            song.choose_local("Headphones")  # only remembered for 오인페 -> 이어폰
+            self.assertEqual(song.view.monitor_output.current(), 1)
+            self.assertEqual(song.local_output, "Headphones")
+            self.assertTrue(song.monitor_on)
+            self.assertEqual(len(native.calls), calls)
+            song.choose_local("CABLE Input")  # not an earphone choice
+            self.assertEqual(song.local_output, "Headphones")
+            song.toggle_monitor()
+        song.shutdown()
 
     def test_song_route_requires_standard_cable(self):
         song = self.song_app()
@@ -966,7 +997,7 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(song.monitor.autotune, 2)
         song.toggle_listen(3)
         self.assertEqual(self.button_texts(song), {1: "OFF", 2: "OFF", 3: "OFF"})
-        self.assertFalse(song.monitor_on)
+        self.assertTrue(song.monitor_on, "tune OFF keeps the mic, dry")
         song.toggle_listen(1)  # VER1 still steps OFF -> ON from any other version
         self.assertEqual(self.button_texts(song), {1: "ON", 2: "OFF", 3: "OFF"})
         self.assertEqual(song.monitor.version, 1)
@@ -1126,9 +1157,29 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(buttons[ui_app.SELF].cget("text"), "ON")
         self.assertEqual([buttons[v].cget("text") for v in (1, 2, 3)], ["OFF"] * 3)
         self.assertTrue(song.view.monitor_status.get().startswith("내 목소리 듣는 중"))
-        song.toggle_listen(ui_app.SELF)
+        song.toggle_listen(ui_app.SELF)  # pressing it again never switches the mic off
+        self.assertTrue(song.monitor_on)
+        self.assertEqual(buttons[ui_app.SELF].cget("text"), "ON")
+        song.shutdown()
+
+    def test_tune_off_keeps_the_mic_and_sends_the_dry_voice(self):
+        song, native = self.listening_song()
+        buttons = song.view.listen_buttons
+        song.toggle_listen(1)
+        song.toggle_listen(1)
+        self.assertEqual(song.autotune_level, 2)  # MAX
+        starts = sum(1 for call in native.calls if call[0] == "start")
+        song.toggle_listen(1)  # MAX -> OFF
+        self.assertTrue(song.monitor_on)
+        self.assertEqual(song.monitor.autotune, 0)
+        self.assertEqual(sum(1 for call in native.calls if call[0] == "start"), starts)
+        self.assertEqual([buttons[v].cget("text") for v in (1, 2, 3)], ["OFF"] * 3)
+        self.assertEqual(buttons[ui_app.SELF].cget("text"), "ON")
+        song.toggle_listen(1)  # OFF -> ON tunes the same running mic again
+        self.assertTrue(song.monitor_on)
+        self.assertEqual(song.monitor.autotune, 1)
+        song.toggle_monitor()  # only the mic switch stops it
         self.assertFalse(song.monitor_on)
-        self.assertEqual(buttons[ui_app.SELF].cget("text"), "OFF")
         song.shutdown()
 
     def test_self_and_versions_are_exclusive(self):

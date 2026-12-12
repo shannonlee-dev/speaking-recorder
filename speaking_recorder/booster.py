@@ -22,6 +22,21 @@ def send_level(value, voice, chrome):
     return source, label
 
 
+# Voice chat sounds even with other people at about -20 dBFS (3 s average) on CABLE Output.
+SEND_TARGET = -20
+SEND_MARGIN = 6
+
+
+def send_target(value):
+    """Guide text for the final input level, and "low" / "ok" / "high" ("" when silent)."""
+    text = f"최종 입력 목표 약 {SEND_TARGET} dBFS"
+    if value is None or value <= -100:
+        return text, ""
+    tone = ("low" if value < SEND_TARGET - SEND_MARGIN else
+            "high" if value > SEND_TARGET + SEND_MARGIN else "ok")
+    return text + " · " + {"low": "작음", "ok": "적당", "high": "큼"}[tone], tone
+
+
 class Controls:
     def __init__(self):
         self.apps = {}

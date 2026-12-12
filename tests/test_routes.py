@@ -13,6 +13,17 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(send_level(-10, True, True), ("목소리 + Chrome", "-10.0 dBFS"))
         self.assertEqual(send_level(-21, False, True), ("Chrome", "-21.0 dBFS"))
 
+    def test_send_target_is_about_minus_20_dbfs(self):
+        from speaking_recorder.booster import SEND_TARGET, send_target
+        self.assertEqual(SEND_TARGET, -20)
+        self.assertEqual(send_target(None), ("최종 입력 목표 약 -20 dBFS", ""))
+        self.assertEqual(send_target(-100), ("최종 입력 목표 약 -20 dBFS", ""))  # silence: no verdict
+        self.assertEqual(send_target(-30), ("최종 입력 목표 약 -20 dBFS · 작음", "low"))
+        self.assertEqual(send_target(-26), ("최종 입력 목표 약 -20 dBFS · 적당", "ok"))
+        self.assertEqual(send_target(-20), ("최종 입력 목표 약 -20 dBFS · 적당", "ok"))
+        self.assertEqual(send_target(-14), ("최종 입력 목표 약 -20 dBFS · 적당", "ok"))
+        self.assertEqual(send_target(-10), ("최종 입력 목표 약 -20 dBFS · 큼", "high"))
+
     def test_chrome_playback_exists_without_sharing_and_receivers_are_real(self):
         state = {"Chrome": [{"Output": "MiniFuse", "Peak": .42, "Muted": False}],
                  "Receivers": ["Discord", "Speaking_Recorder", "AudioTower", "GameBar"]}
@@ -45,7 +56,7 @@ class RouteTests(unittest.TestCase):
         app = {"Key": "chrome", "IsBoosting": False, "EffectivePercent": 160}
         state = {"Chrome": [{"Output": device, "Muted": False, "Peak": .1}],
                  "Apps": [app], "Output": {"Name": device}}
-        plain = ("Chrome", "Windows", "MiniFuse 1", "이어폰")
+        plain = ("Chrome", "Windows", device)
         self.assertEqual(routes(state, device).playback, (plain,))
         app["IsBoosting"] = True
         state["Chrome"][0]["Output"] = "HDMI"
@@ -73,5 +84,61 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(map_output(state, usb, [usb, jack], usb, True), usb)
         self.assertEqual(map_output({}, usb, [jack], jack, True), jack)
         self.assertEqual(map_output({}, usb, [], "", False), "")
-        self.assertEqual(map_output({}, jack, [usb, jack], usb, False), usb)
+        # Mic off and nothing playing: the earphones picked for my voice, waiting.
+        self.assertEqual(map_output({}, jack, [usb, jack], usb, False), jack)
+        # Mic off but Chrome playing on the Windows default: show that live path.
+        on_default = {"Chrome": [dict(Output=usb, Muted=False, Peak=.2)]}
+        self.assertEqual(map_output(on_default, jack, [usb, jack], usb, False), usb)
+        self.assertEqual(map_output({}, "CABLE Input", [usb, jack], usb, False), usb)
         self.assertEqual(map_output({}, usb, ["CABLE Input"], "CABLE Input", False), "")
+
+    def test_titles_and_listeners_come_from_windows_properties(self):
+        from types import SimpleNamespace as Row
+        from speaking_recorder.core.routes import device_title, outputs
+
+        def row(name, description, hardware, form, container="", capture=False, **kw):
+            return Row(name=name, description=description, hardware=hardware, form=form,
+                       container=container, capture=capture, level=kw.get("level", 0.0),
+                       muted=kw.get("muted", False), default=kw.get("default", False))
+
+        rows = [row("헤드폰(JBL Tour Pro 3)", "헤드폰", "JBL Tour Pro 3", 3, "c377"),
+                row("Main Left/Right(2- MiniFuse 1 Start)", "Main Left/Right", "2- MiniFuse 1 Start", 2, "9e60"),
+                row("LG ULTRAGEAR(NVIDIA High Definition Audio)", "LG ULTRAGEAR",
+                    "NVIDIA High Definition Audio", 9),
+                row("Realtek Digital Output(Realtek(R) Audio)", "Realtek Digital Output", "Realtek(R) Audio", 8),
+                row("스피커(Realtek(R) Audio)", "스피커", "Realtek(R) Audio", 1),
+                row("CABLE Input(VB-Audio Virtual Cable)", "CABLE Input", "VB-Audio Virtual Cable", 1),
+                row("Mic(JBL Tour Pro 3)", "머리에 거는 수화기", "JBL Tour Pro 3", 5, "c377", True)]
+        found = {o.title: o.listener for o in outputs(rows).values()}
+        self.assertEqual(found, {"JBL Tour Pro 3": "이어폰", "MiniFuse 1 Start": "라인 출력",
+                                 "LG ULTRAGEAR": "모니터", "Realtek Digital Output": "디지털",
+                                 "Realtek(R) Audio": "스피커"})  # no CABLE, no mic
+        self.assertEqual(device_title(rows[-1]), "JBL Tour Pro 3")
+        self.assertEqual(device_title(Row(name="Speakers")), "Speakers")  # nothing known
+
+    def test_mic_finds_its_own_output_by_container(self):
+        from types import SimpleNamespace as Row
+        from speaking_recorder.core.routes import Output, companion
+        devices = {n: Output(n, n, "", container=c) for n, c in
+                   (("JBL", "C377C227-0000"), ("Fuse", "9e608cc4-0000"), ("Digital", ""))}
+        self.assertEqual(companion(Row(container="c377c227-0000"), devices), "JBL")
+        self.assertEqual(companion(Row(container="9e608cc4-0000"), devices), "Fuse")
+        self.assertEqual(companion(Row(container="00000000-0000-0000-ffff-ffffffffffff"), devices), "")
+        self.assertEqual(companion(None, devices), "")
+
+    def test_second_lane_shows_whatever_else_makes_sound(self):
+        from speaking_recorder.core.routes import Output, second_lane
+        fuse, jbl, lg, cable = "MiniFuse", "JBL", "LG", "CABLE Input"
+
+        def devices(sounding=(), default=jbl):
+            return {n: Output(n, n, "", .2 if n in sounding else 0, default=n == default)
+                    for n in (fuse, jbl, lg)}
+
+        self.assertEqual(second_lane(fuse, (), devices(), jbl), jbl)  # the Windows default
+        self.assertEqual(second_lane(fuse, (), devices((lg,)), jbl), lg)  # sounding beats silent
+        self.assertEqual(second_lane(fuse, (), devices((lg, jbl)), jbl), jbl)  # default first
+        self.assertEqual(second_lane(fuse, (lg,), devices((jbl,)), jbl), lg)  # live Chrome first
+        self.assertEqual(second_lane(jbl, (), devices(), jbl), "")  # one device for both
+        self.assertEqual(second_lane(jbl, (), devices(), jbl, fuse), fuse)  # the mic's device
+        self.assertEqual(second_lane(fuse, (), {}, cable), "")
+        self.assertEqual(second_lane("", (), {}, ""), "")

@@ -288,6 +288,22 @@ class RecorderApp:
         self.restart_monitor()
         self.update_buttons()
 
+    def choose_local(self, name):
+        """Pick the earphones for my voice without touching the virtual mic: with both outputs
+        the engine moves to them; with the virtual mic alone they are only remembered for
+        오인페 → 이어폰."""
+        names = [n for _, n in self.outputs]
+        if self.state != "idle" or name not in names or self.is_cable(name):
+            return
+        self.local_output = name
+        current = self.view.monitor_output.current()
+        if 0 <= current < len(names) and self.is_cable(names[current]) and not self.dual:
+            self.update_buttons()
+            return
+        self.view.monitor_output.current(names.index(name))
+        self.restart_monitor()  # keeps self.dual
+        self.update_buttons()
+
     def mic_changed(self):
         if self.monitor is None:
             return
@@ -388,14 +404,18 @@ class RecorderApp:
     def toggle_listen(self, version: int = tune.VER1):
         """Listen button of one tune version (VER1 hard tune; VER2 Classic preset; VER3 mode3 pro vocal chain).
         Pressing another version (or any while all are OFF) switches to it at ON; pressing the
-        version that is on steps ON -> MAX -> OFF. ON/MAX play the tuned voice in the
-        headphones; OFF leaves the dry voice to the interface's Direct Monitor. Without the
-        tuner DLL it only switches plain listening on and off."""
+        version that is on steps ON -> MAX -> OFF. ON/MAX play the tuned voice; OFF bypasses
+        the tuner and keeps the mic going dry, as SELF. These buttons never switch the mic off:
+        only toggle_monitor (송출·듣기 중지) does. Without the tuner DLL it only switches plain
+        listening on and off."""
         from tkinter import messagebox
 
         if self.monitor is None:
             return
         same = version == self.autotune_version
+        if (version != SELF and self.autotune_ready and same and self.monitor_on
+                and self.autotune_level == tune.MAX):
+            version, same = SELF, False  # MAX -> OFF: around the tuner, mic still on
         if version == SELF:
             # The dry voice through the app: tuning off (mode3 at level 0).
             if self.autotune_ready:
@@ -405,7 +425,7 @@ class RecorderApp:
                 except OSError as exc:
                     messagebox.showerror("SELF 시작 실패", str(exc), parent=self.root)
                     return
-            level, listen = tune.OFF, not (self.monitor_on and same)
+            level, listen = tune.OFF, True  # SELF never switches the mic off
         elif self.autotune_ready:
             level = (self.autotune_level + 1) % 3 if same and self.autotune_level else tune.ON
             try:
