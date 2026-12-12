@@ -13,25 +13,28 @@ def main() -> int:
     from speaking_recorder.windows import enable_dpi_awareness
 
     enable_dpi_awareness()
-    import tkinter as tk
-    from tkinter import messagebox
+    from PySide6.QtWidgets import QApplication
 
     from speaking_recorder.config import APP_NAME
+    from speaking_recorder.qtui import theme
+    from speaking_recorder.qtui.dialogs import notice
+    from speaking_recorder.qtui.kit import Root
     from speaking_recorder.ui.controller import RecorderApp
 
-    root = tk.Tk()
-    root.withdraw()
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    theme.apply(app)
+    root = Root()
     try:
         import sounddevice as sd
         RecorderApp(root, sd)
     except Exception as exc:
-        messagebox.showerror(APP_NAME, f"앱을 시작할 수 없습니다.\n{exc}", parent=root)
+        notice(None, APP_NAME, f"앱을 시작할 수 없습니다.\n{exc}", "error")
         root.destroy()
         return 1
 
-    root.deiconify()
-    root.mainloop()
-    return 0
+    root.show()
+    return app.exec()
 
 
 if __name__ == "__main__":

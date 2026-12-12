@@ -36,3 +36,116 @@ class GameBarTests(unittest.TestCase):
         rows = preview(False, "off", True, True, "same", silent=True)
         self.assertEqual(len(rows), 5)
         self.assertTrue(all(state == "제외" for state, _ in rows))
+
+
+try:
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+except ImportError:  # pragma: no cover - the Windows venv has PySide6
+    QApplication = None
+
+
+class QtPage(unittest.TestCase):
+    """Builds pages in a QApplication of its own and shuts it down afterwards: a live
+    QApplication sends ui.dialogs to Qt, which the Tk tests that run later must not see."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.owned = QApplication.instance() is None
+        cls.qt = QApplication.instance() or QApplication([])
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.owned:
+            cls.qt.processEvents()
+            cls.qt.shutdown()
+
+
+def _desk(calls, live=True):
+    from types import SimpleNamespace
+
+    class Level:
+        def get(self):
+            return 80
+
+    view = SimpleNamespace(monitor_output=SimpleNamespace(current=lambda: 1), cable_index=1,
+                           monitor_volume=Level(),
+                           cable_button=SimpleNamespace(invoke=lambda: calls.append("cable")))
+    app = SimpleNamespace(monitor_on=live, dual=False, state="idle", native_audio=True,
+                          monitor=SimpleNamespace(using_native=False),
+                          toggle_destination=lambda _: calls.append("dest"),
+                          show_warning=lambda *a: calls.append("warn"))
+    cable = SimpleNamespace(capture=True, name="CABLE Output", muted=False, percent=80)
+    return SimpleNamespace(app=app, view=view, root=None, cable=object(),
+                           stereo=SimpleNamespace(active=False, gain=1.0),
+                           endpoints=SimpleNamespace(items={"c": cable}),
+                           toggle_share=lambda: calls.append("share"),
+                           show_map=lambda: calls.append("map"),
+                           stop_voice=lambda: calls.append("stop"),
+                           toggle_voice=lambda: calls.append("voice"))
+
+
+@unittest.skipIf(QApplication is None, "PySide6 not installed")
+class QtGameBarPage(QtPage):
+    def test_page_predicts_and_switches_the_voice(self):
+        from speaking_recorder.qtui.gamebar import GameBar, saved_settings
+
+        calls = []
+        bar = GameBar(_desk(calls))
+        bar.mic.current(1)
+        bar.update()
+        self.assertEqual(bar.voice.text(), "내 목소리 보내기 중지")
+        self.assertEqual(bar.voice.property("on"), "true")
+        self.assertEqual([s.text() for s, _ in bar.rows], ["포함", "확인 필요", "포함", "제외", "제외"])
+        bar.saved.configure(text="Windows 저장값")
+        self.assertEqual(bar.saved.text(), "Windows 저장값")
+        bar.voice.click()
+        bar.chrome.click()
+        self.assertEqual(calls, ["stop", "share"])
+        bar.mode.current(2)
+        bar.update()
+        self.assertFalse(bar.mic.isEnabled())
+        self.assertEqual(len(saved_settings()), 2)
+        bar.frame.deleteLater()
+
+
+@unittest.skipIf(QApplication is None, "PySide6 not installed")
+class QtAppMixerPage(QtPage):
+    def test_rows_follow_host_state_and_send_changes(self):
+        from types import SimpleNamespace
+
+        from speaking_recorder.booster import Controls
+        from speaking_recorder.qtui.app_mixer import AppMixer
+
+        controls = Controls()
+        controls.boost("chrome", 150)
+        session = {"Key": "chrome", "Name": "Chrome", "Output": "헤드폰", "Percent": 40,
+                   "Muted": False, "Playing": True}
+        host = SimpleNamespace(controls=controls, mixer=True, state={
+            "Output": {"Name": "헤드폰"}, "Sink": {"Name": "스피커"},
+            "SinkCandidates": [{"Id": "spk", "Name": "스피커"}],
+            "Apps": [{"Key": "chrome", "IsBoosting": True}], "Sessions": [session]})
+        mixer = AppMixer(None, host)
+        mixer.update()
+        row = mixer.rows["chrome"]
+        self.assertEqual(row["volume_text"].text(), "40%")
+        self.assertEqual(row["boost_text"].text(), "150%")
+        self.assertTrue(row["boost"].isEnabled())
+        self.assertEqual(mixer.sink["values"], ("자동  ·  디지털 출력만", "스피커"))
+        mixer.sink.setCurrentIndex(1)
+        mixer.sink.event_generate("<<ComboboxSelected>>")
+        self.assertEqual(controls.sink, "spk")
+        row["volume"].setValue(55)  # a key or a click on the track
+        row["mute"].click()
+        self.assertEqual(controls.take()["Changes"],
+                         [{"Key": "chrome", "Percent": 55, "Mute": True}])
+        mixer.reset()
+        self.assertEqual(controls.apps, {})
+        self.assertEqual(row["boost_text"].text(), "100%")
+        host.state = dict(host.state, Sessions=[], Apps=[])
+        mixer.update()
+        self.assertNotIn("chrome", mixer.rows)
+        self.assertFalse(mixer.empty.isHidden())
+        mixer.frame.deleteLater()

@@ -1,6 +1,8 @@
-"""Windows-only Tk lifecycle tests. Microphone input is simulated."""
+"""Windows-only lifecycle tests: the legacy English view on Tk, the studio on Qt.
+Microphone input is simulated."""
 
 import gc
+import os
 import struct
 import sys
 import time
@@ -12,7 +14,14 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_recorder import FakeAudio
 
-from speaking_recorder.ui import controller as ui_app
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # before Qt loads: no windows on screen
+try:
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel
+except ImportError:  # pragma: no cover - the Windows venv has PySide6
+    QApplication = None
+
+from speaking_recorder.ui import controller as ui_app  # noqa: E402
 
 
 class ClippingStatusTests(unittest.TestCase):
@@ -403,7 +412,10 @@ class GuiTests(unittest.TestCase):
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows Tk required")
-class ModeTests(unittest.TestCase):
+class LegacyModeTests(unittest.TestCase):
+    """The launcher and English mode stay on Tk (tests/legacy). Runs before ModeTests, whose
+    QApplication would send ui.dialogs to Qt."""
+
     def setUp(self):
         import tkinter as tk
 
@@ -427,24 +439,6 @@ class ModeTests(unittest.TestCase):
             self.addCleanup(item.stop)
 
     @staticmethod
-    def give_headphones(song, native):
-        """Song mode with a stand-in for the native engine and one headphone output."""
-        song.monitor.native = native
-        song.outputs = [(0, "Headphones")]
-        song.view.monitor_output["values"] = ["Headphones"]
-        song.view.monitor_output.current(0)
-        song.update_buttons()
-
-    def wait_for(self, condition):
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            self.root.update()
-            if condition():
-                return
-            time.sleep(0.01)
-        self.fail("GUI did not reach expected state")
-
-    @staticmethod
     def close(root):
         try:
             root.destroy()
@@ -458,8 +452,9 @@ class ModeTests(unittest.TestCase):
 
     def test_launcher_click_hands_over_chosen_mode_and_cleans_up(self):
         from legacy import ENGLISH
-        from speaking_recorder.config import SONG
         from legacy.launcher import ModeLauncher
+
+        from speaking_recorder.config import SONG
 
         chosen = []
         launcher = ModeLauncher(self.root, chosen.append)
@@ -486,86 +481,195 @@ class ModeTests(unittest.TestCase):
         self.root.update()
         self.assertEqual(chosen, [SONG, ENGLISH])
 
-    def test_song_mode_records_into_its_own_folder(self):
+    def test_english_mode_records_into_its_own_folder(self):
         from legacy import ENGLISH
-        from speaking_recorder.config import SONG
-
         from legacy.english import RecorderView
+
         english = ui_app.RecorderApp(self.root, FakeAudio(), ENGLISH, RecorderView)
         self.assertEqual(english.folder, self.folder / "Speaking_Recordings")
         self.assertEqual(english.config, self.folder / "settings.json")
         english.shutdown()
-        import tkinter as tk
 
-        self.root = tk.Tk()
-        self.root.withdraw()
+    def test_english_mode_has_no_monitoring(self):
+        from legacy import ENGLISH
+        from legacy.english import RecorderView
+
+        english = ui_app.RecorderApp(self.root, MonitorAudio(), ENGLISH, RecorderView)
+        self.assertFalse(hasattr(english.view, "monitor_button"))
+        english.shutdown()
+
+
+class MonitorAudio(FakeAudio):
+    """A sound card with an output and a duplex stream for the monitor."""
+
+    def query_devices(self, device=None, kind=None):
+        info = dict(super().query_devices(0), max_output_channels=2)
+        return [info] if device is None else info
+
+    def RawStream(self, **kwargs):
+        class Stream:
+            active = False
+
+            def start(self):
+                self.active = True
+
+            def stop(self):
+                self.active = False
+
+            def close(self):
+                pass
+
+        self.duplex = Stream()
+        return self.duplex
+
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows Qt studio")
+@unittest.skipIf(QApplication is None, "PySide6 not installed")
+class ModeTests(unittest.TestCase):
+    """The studio (녹음실) on Qt: RecorderApp drives qtui.song.SongView in a kit.Root."""
+
+    @classmethod
+    def setUpClass(cls):
+        from speaking_recorder.qtui import theme
+
+        cls.owned = QApplication.instance() is None
+        cls.qt = QApplication.instance() or QApplication([])
+        theme.apply(cls.qt)
+
+    @classmethod
+    def tearDownClass(cls):
+        # A live QApplication sends ui.dialogs to Qt; Tk tests that run later must not see it.
+        if cls.owned:
+            cls.qt.processEvents()
+            cls.qt.shutdown()
+
+    def setUp(self):
+        from speaking_recorder.qtui import kit
+
+        self.addCleanup(self.collect)  # registered first, so it runs last
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+        self.root = kit.Root()
         self.addCleanup(self.close, self.root)
+        self.errors = []
+
+        def notice(parent, title, message, kind="info"):
+            if kind == "error":
+                self.errors.append((title, message))
+            return "ok"
+
+        for item in (
+            patch.object(ui_app, "microphone_access_issue", return_value=None, create=True),
+            patch.object(ui_app, "settings_file", side_effect=lambda name: self.folder / name),
+            patch.object(ui_app, "desktop_folder", return_value=self.folder),
+            patch("speaking_recorder.qtui.dialogs.notice", side_effect=notice),
+            patch("speaking_recorder.qtui.dialogs.ask", return_value=False),
+        ):
+            item.start()
+            self.addCleanup(item.stop)
+
+    @staticmethod
+    def give_headphones(song, native):
+        """Song mode with a stand-in for the native engine and one headphone output."""
+        song.monitor.native = native
+        song.outputs = [(0, "Headphones")]
+        song.view.monitor_output["values"] = ["Headphones"]
+        song.view.monitor_output.current(0)
+        song.update_buttons()
+
+    def pump(self):
+        QApplication.processEvents()
+
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            self.pump()
+            if condition():
+                return
+            time.sleep(0.01)
+        self.fail("GUI did not reach expected state")
+
+    def show(self):
+        self.root.show()
+        for _ in range(3):
+            self.pump()
+
+    def key(self, letter):
+        """Ctrl+letter on the window, the way the Korean-IME-safe shortcut filter sees it."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        QTest.keyClick(self.root, getattr(Qt.Key, f"Key_{letter.upper()}"),
+                       Qt.KeyboardModifier.ControlModifier)
+        self.pump()
+
+    @staticmethod
+    def click(widget, x=None, y=None):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+
+        point = QPoint(int(x), int(y)) if x is not None else QPoint()
+        QTest.mouseClick(widget, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
+        QApplication.processEvents()
+
+    @staticmethod
+    def close(root):
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+    def collect(self):
+        from PySide6.QtCore import QEvent
+
+        self.__dict__.pop("root", None)
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        gc.collect()
+
+    @staticmethod
+    def row_texts(takes):
+        return [label.text() for row in takes.row_widgets for label in row.findChildren(QLabel)]
+
+    def test_song_mode_records_into_its_own_folder(self):
+        from speaking_recorder.config import SONG
+
         song = ui_app.RecorderApp(self.root, FakeAudio(), SONG)
         self.assertEqual(song.folder, self.folder / "Song_Recordings")
         self.assertEqual(song.config, self.folder / "song-settings.json")
         self.assertIn("Song", self.root.title())
         deadline = time.monotonic() + 5
         while song.state != "idle" and time.monotonic() < deadline:
-            self.root.update()
+            self.pump()
         song.start()
         while song.state != "recording" and time.monotonic() < deadline + 5:
-            self.root.update()
+            self.pump()
         song.stop()
         while song.state != "idle" and time.monotonic() < deadline + 10:
-            self.root.update()
+            self.pump()
         self.assertEqual(song.last_file.parents[1], self.folder / "Song_Recordings")
         song.shutdown()
 
     def test_song_mode_monitoring_toggles_alongside_recording(self):
-        from legacy import ENGLISH
         from speaking_recorder.config import SONG
 
-        class MonitorAudio(FakeAudio):
-            def query_devices(self, device=None, kind=None):
-                info = dict(super().query_devices(0), max_output_channels=2)
-                return [info] if device is None else info
-
-            def RawStream(self, **kwargs):
-                class Stream:
-                    active = False
-
-                    def start(self):
-                        self.active = True
-
-                    def stop(self):
-                        self.active = False
-
-                    def close(self):
-                        pass
-
-                self.duplex = Stream()
-                return self.duplex
-
-        from legacy.english import RecorderView
-        english = ui_app.RecorderApp(self.root, MonitorAudio(), ENGLISH, RecorderView)
-        self.assertFalse(hasattr(english.view, "monitor_button"))
-        english.shutdown()
-        import tkinter as tk
-
-        self.root = tk.Tk()
-        self.root.withdraw()
-        self.addCleanup(self.close, self.root)
         audio = MonitorAudio()
         with patch.object(ui_app, "output_choices", return_value=([(0, "Headphones")], 0)):
             song = ui_app.RecorderApp(self.root, audio, SONG)
             deadline = time.monotonic() + 5
             while song.state != "idle" and time.monotonic() < deadline:
-                self.root.update()
+                self.pump()
         self.assertEqual(song.view.monitor_output.get(), "Headphones")
         song.toggle_listen()  # the one listen button
         self.assertTrue(song.monitor_on and audio.duplex.active)
         self.assertEqual(song.view.listen_buttons[1].cget("text"), "ON")
         song.start()
         while song.state != "recording" and time.monotonic() < deadline + 5:
-            self.root.update()
+            self.pump()
         song.stop()
         while song.state != "idle" and time.monotonic() < deadline + 10:
-            self.root.update()
+            self.pump()
         self.assertTrue(song.last_file.exists())
         self.assertTrue(song.monitor_on, "recording must not stop monitoring")
         song.set_monitor_volume("40")
@@ -573,11 +677,13 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(song.view.monitor_volume.cget("to"), 200)  # up to 200 %
         song.set_monitor_volume("200")
         self.assertEqual(song.monitor.gain, 2.0)
+        song.view.monitor_volume.set(150)  # the slider itself reaches the engine
+        self.assertEqual(song.monitor.gain, 1.5)
+        self.assertEqual(song.view.monitor_volume_text.cget("text"), "150%")
         audio.duplex.active = False  # device unplugged
-        self.root.update()
+        self.pump()
         time.sleep(0.1)
-        self.root.update()
-        self.assertFalse(song.monitor_on)
+        self.wait_for(lambda: not song.monitor_on)
         self.assertIn("중단", song.view.monitor_status.get())
         self.assertEqual(song.autotune_level, 0)
         self.assertEqual(song.view.listen_buttons[1].cget("text"), "OFF")
@@ -587,37 +693,35 @@ class ModeTests(unittest.TestCase):
         from speaking_recorder.config import SONG
 
         song = ui_app.RecorderApp(self.root, FakeAudio(), SONG)
-        self.root.deiconify()
+        self.show()
         deadline = time.monotonic() + 5
         while song.state != "idle" and time.monotonic() < deadline:
-            self.root.update()
+            self.pump()
         view = song.view
         self.assertIsNone(view.play_button)
         self.assertIsNone(view.folder_button)
+        self.assertIs(view.root.centralWidget(), view.body)
         cx, cy, _ = view._geometry()
-        view.canvas.event_generate("<ButtonRelease-1>", x=int(cx), y=int(cy))
+        self.click(view.canvas, cx, cy)
         while song.state != "recording" and time.monotonic() < deadline + 5:
-            self.root.update()
+            self.pump()
         self.assertEqual(song.state, "recording")
-        self.root.focus_force()
-        self.root.update()
-        self.root.event_generate("<Control-KeyPress-s>")  # shortcut reaches the disc's stop
+        self.key("s")  # shortcut reaches the station's stop
         while song.state != "idle" and time.monotonic() < deadline + 10:
-            self.root.update()
+            self.pump()
         takes = view.library
         while not takes.records and time.monotonic() < deadline + 15:
-            self.root.update()
+            self.pump()
         self.assertEqual(takes.records[0].path, song.last_file)
         self.assertEqual(takes.records[0].path.parents[1], self.folder / "Song_Recordings")
-        row = takes.rows.winfo_children()[0]
-        with patch("speaking_recorder.ui.song_takes.play_file") as play:
-            row.event_generate("<ButtonRelease-1>")
-            self.root.update()
+        with patch("speaking_recorder.qtui.song_takes.play_file") as play:
+            self.click(takes.row_widgets[0])
             play.assert_called_once_with(song.last_file)
         self.assertEqual(takes.playing, song.last_file)
-        with patch("speaking_recorder.ui.song_takes.stop_playback") as stop:
-            takes.rows.winfo_children()[0].event_generate("<ButtonRelease-1>")
-            self.root.update()
+        self.assertEqual(takes.row_widgets[0].play.text(), "재생 중")
+        with patch("speaking_recorder.qtui.song_takes.stop_playback") as stop:
+            takes.row_widgets[0].play.click()  # the row's play pill toggles the same way
+            self.pump()
             stop.assert_called_once()
         self.assertIsNone(takes.playing)
         song.shutdown()
@@ -628,22 +732,18 @@ class ModeTests(unittest.TestCase):
         song = ui_app.RecorderApp(self.root, FakeAudio(), SONG)
         deadline = time.monotonic() + 5
         while song.state != "idle" and time.monotonic() < deadline:
-            self.root.update()
+            self.pump()
         self.assertTrue(song.autotune_ready)
         from test_monitor import FakeNative
 
         self.give_headphones(song, FakeNative(exclusive=False))
         self.assertEqual(song.view.listen_buttons[1].cget("text"), "OFF")
-        self.root.deiconify()
-        self.root.focus_force()
-        self.root.update()
-        self.root.event_generate("<Control-KeyPress-t>")
-        self.root.update()
+        self.show()
+        self.key("t")
         self.assertEqual(song.autotune_level, 1)
         self.assertEqual(song.view.listen_buttons[1].cget("text"), "ON")
         self.assertTrue(song.monitor_on, "ON must start listening")
-        self.root.event_generate("<Control-KeyPress-t>")
-        self.root.update()
+        self.key("t")
         self.assertEqual(song.autotune_level, 2)
         self.assertEqual(song.view.listen_buttons[1].cget("text"), "MAX")
         self.assertEqual(song.monitor.autotune, 2)
@@ -652,29 +752,30 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(str(view.scale_box.cget("state")), "disabled")
         view.key_box.current(10)          # A
         view.key_box.event_generate("<<ComboboxSelected>>")
-        self.root.update()
+        self.pump()
         self.assertEqual(song.autotune_key, (9, True))  # A Minor (scale defaults to Minor)
         view.scale_box.current(1)
         view.scale_box.event_generate("<<ComboboxSelected>>")
-        self.root.update()
+        self.pump()
         self.assertEqual(song.autotune_key, (9, False))  # A Major
         self.assertEqual(song.monitor.key, (9, False))
-        self.root.update()
+        self.pump()
         time.sleep(0.1)
-        self.root.update()
+        self.pump()
         self.assertTrue(view.key_hint.get().startswith("A B C# D E F# G#"), repr(view.key_hint.get()))
         song.start()
         while song.state != "recording" and time.monotonic() < deadline + 5:
-            self.root.update()
+            self.pump()
         song.stop()
         while song.state != "idle" and time.monotonic() < deadline + 15:
-            self.root.update()
+            self.pump()
         take = song.last_file
         self.assertTrue((take.parent / ".raw" / take.name).exists(), "raw original kept")
         self.assertEqual(song.take_key, (9, False))
         self.assertTrue(take.exists())
         # A fresh install has the 믹스 switch on: the take gets VER3's mix after the tune.
         self.assertTrue(song.view.mix.get())
+        self.assertTrue(song.view.mix_box.isChecked())
         self.assertEqual(song.view.status.get(), "하드튠 + 믹스 적용 완료")
         song.toggle_listen()
         self.assertEqual(song.autotune_level, 0)
@@ -692,7 +793,7 @@ class ModeTests(unittest.TestCase):
         song = ui_app.RecorderApp(self.root, FakeAudio(), SONG)
         deadline = time.monotonic() + 5
         while song.state != "idle" and time.monotonic() < deadline:
-            self.root.update()
+            self.pump()
         native = FakeNative()
         native.captured = [struct.pack("<480h", *([1000, -1000] * 240))] * 40
         self.give_headphones(song, native)
@@ -701,14 +802,14 @@ class ModeTests(unittest.TestCase):
         song.start()
         self.assertTrue(song.recording_via_monitor)
         while song.state != "recording" and time.monotonic() < deadline + 5:
-            self.root.update()
+            self.pump()
         song.toggle_monitor()  # stop listening during the take: mute only
         self.assertFalse(song.monitor_on)
         self.assertTrue(native.running)
         self.assertEqual(native.calls[-1], ("gain", 0.0))
         end = time.monotonic() + 0.3
         while time.monotonic() < end:
-            self.root.update()
+            self.pump()
         self.assertFalse(song.view.pitch_live, "muted mid-take: no live pitch either")
         starts = sum(1 for call in native.calls if call[0] == "start")
         song.toggle_monitor()  # listen again mid-take: un-mute, never restart
@@ -721,7 +822,7 @@ class ModeTests(unittest.TestCase):
         song.toggle_monitor()  # stop again so the engine is released after the take
         song.stop()
         while song.state != "idle" and time.monotonic() < deadline + 10:
-            self.root.update()
+            self.pump()
         self.assertFalse(native.running)  # released after the take
         self.assertIs(song.recorder.audio, song.audio)
         self.assertTrue(song.last_file.exists())
@@ -735,13 +836,11 @@ class ModeTests(unittest.TestCase):
         song = ui_app.RecorderApp(self.root, FakeAudio(), SONG)
         deadline = time.monotonic() + 5
         while song.state != "idle" and time.monotonic() < deadline:
-            self.root.update()
-        self.root.deiconify()
+            self.pump()
+        self.show()
         view = song.view
-        self.root.update()
         self.assertFalse(view.pitch_live)
-        idle_texts = [view.pitch_canvas.itemcget(i, "text") for i in view.pitch_canvas.find_all()
-                      if view.pitch_canvas.type(i) == "text"]
+        idle_texts = view.pitch_canvas.labels()
         self.assertTrue(any("튠을 켜면" in t for t in idle_texts), idle_texts)
         native = FakeNative()
         native.pitch = lambda: (198.0, 196.0, 0.95)  # G3, 18 cents sharp
@@ -749,25 +848,27 @@ class ModeTests(unittest.TestCase):
         song.toggle_listen()
         end = time.monotonic() + 0.5
         while time.monotonic() < end:
-            self.root.update()
+            self.pump()
         self.assertTrue(view.pitch_live)
         self.assertEqual(view.pitch_now["label"], "1옥타브 솔")
         self.assertEqual(view.pitch_target["label"], "1옥타브 솔")
-        texts = [view.pitch_canvas.itemcget(i, "text") for i in view.pitch_canvas.find_all()
-                 if view.pitch_canvas.type(i) == "text"]
+        texts = view.pitch_canvas.labels()
         self.assertIn("1옥타브 솔", texts)
         self.assertIn("+18센트  ·  조금 높아요", texts)
         self.assertIn("→ 하드튠: 1옥타브 솔", texts)
         self.assertIn("1옥타브 솔#", texts)  # black-key semitones are labelled too
         self.assertIn("1옥타브 라", texts)
         # The graph is its own column between the stage and the takes.
-        self.assertLess(view.canvas.winfo_rootx(), view.pitch_canvas.winfo_rootx())
-        self.assertLess(view.pitch_canvas.winfo_rootx(), view.library.frame.winfo_rootx())
+        def left(widget):
+            return widget.mapTo(self.root, QPoint(0, 0)).x()
+
+        self.assertLess(left(view.canvas), left(view.pitch_canvas))
+        self.assertLess(left(view.pitch_canvas), left(view.library.frame))
         self.assertGreater(len(view.pitch_history), 3)
         song.toggle_monitor()  # stop listening
-        self.root.update()
+        self.pump()
         time.sleep(0.1)
-        self.root.update()
+        self.pump()
         self.assertFalse(view.pitch_live)
         song.shutdown()
 
@@ -815,8 +916,9 @@ class ModeTests(unittest.TestCase):
             song.toggle_monitor()
 
     def test_map_toggles_each_output_independently(self):
-        from test_monitor import FakeNative
         from unittest.mock import Mock
+
+        from test_monitor import FakeNative
         song = self.song_app()
         native = FakeNative()
         native.start_dual = Mock(side_effect=lambda *args: setattr(native, "running", True))
@@ -844,8 +946,9 @@ class ModeTests(unittest.TestCase):
             self.assertFalse(song.monitor_on)
 
     def test_choosing_my_earphones_never_touches_the_virtual_mic(self):
-        from test_monitor import FakeNative
         from unittest.mock import Mock
+
+        from test_monitor import FakeNative
         song = self.song_app()
         native = FakeNative()
         native.start_dual = Mock(side_effect=lambda *args: setattr(native, "running", True))
@@ -932,11 +1035,8 @@ class ModeTests(unittest.TestCase):
 
         song = self.song_app()
         self.give_headphones(song, FakeNative())
-        self.root.deiconify()
-        self.root.focus_force()
-        self.root.update()
-        self.root.event_generate("<Control-KeyPress-m>")
-        self.root.update()
+        self.show()
+        self.key("m")
         self.assertFalse(song.monitor_on)
         song.shutdown()
 
@@ -979,8 +1079,7 @@ class ModeTests(unittest.TestCase):
         self.assertTrue(song.autotune_ready)
         native = FakeNative()
         self.give_headphones(song, native)
-        labels = {w.cget("text") for w in song.view.listen_buttons[1].master.winfo_children()
-                  if w.winfo_class() == "Label"}
+        labels = {w.text() for w in song.view.listen_row.findChildren(QAbstractButton)}
         self.assertTrue({"튠 VER1", "VER2", "VER3"} <= labels, labels)
         self.assertEqual(self.button_texts(song), {1: "OFF", 2: "OFF", 3: "OFF"})
         song.toggle_listen(2)
@@ -1008,25 +1107,18 @@ class ModeTests(unittest.TestCase):
 
         song = self.song_app()
         self.give_headphones(song, FakeNative())
-        self.root.deiconify()
-        self.root.focus_force()
-        self.root.update()
-        self.root.event_generate("<Control-KeyPress-y>")
-        self.root.update()
+        self.show()
+        self.key("y")
         self.assertEqual((song.autotune_version, song.autotune_level), (2, 1))
-        self.root.event_generate("<Control-KeyPress-u>")
-        self.root.update()
+        self.key("u")
         self.assertEqual((song.autotune_version, song.autotune_level), (3, 1))
-        self.root.event_generate("<Control-KeyPress-u>")
-        self.root.update()
+        self.key("u")
         self.assertEqual((song.autotune_version, song.autotune_level), (3, 2))
-        self.root.event_generate("<Control-KeyPress-t>")
-        self.root.update()
+        self.key("t")
         self.assertEqual((song.autotune_version, song.autotune_level), (1, 1))
         with patch.object(ui_app, "output_choices", return_value=([], -1)):
             song.refresh_outputs()  # buttons disabled: the shortcuts do nothing
-        self.root.event_generate("<Control-KeyPress-y>")
-        self.root.update()
+        self.key("y")
         self.assertEqual(song.autotune_version, 1)  # Ctrl+Y would have picked VER2
         self.assertEqual(song.autotune_level, 0)
         self.assertFalse(song.monitor_on)
@@ -1057,7 +1149,7 @@ class ModeTests(unittest.TestCase):
 
         song = self.song_app()
         self.give_headphones(song, FakeNative())
-        self.root.deiconify()
+        self.show()
         song.toggle_listen(2)
         self.assertTrue(song.view.monitor_status.get().startswith("VER2 듣는 중 · "),
                         song.view.monitor_status.get())
@@ -1065,19 +1157,17 @@ class ModeTests(unittest.TestCase):
         self.assertIn("지연 약 22 ms", song.view.monitor_status.get())
 
         def stage_texts():
-            canvas = song.view.canvas
-            return [canvas.itemcget(i, "text") for i in canvas.find_all()
-                    if canvas.type(i) == "text"]
+            return song.view.canvas.labels()
 
-        self.wait_for(lambda: "V E R 2" in stage_texts())
+        self.wait_for(lambda: "2" in stage_texts())  # its badge rides the voice line
         song.toggle_listen(3)
         song.toggle_listen(3)
         self.assertTrue(song.view.monitor_status.get().startswith("VER3 듣는 중 · "))
-        self.wait_for(lambda: "V E R 3   M A X" in stage_texts())
+        self.wait_for(lambda: "3" in stage_texts() and song.view.autotune_level == 2)
         song.toggle_listen(1)
         self.assertTrue(song.view.monitor_status.get().startswith("하드튠 듣는 중 · "))
         self.assertIn("지연 약 19 ms", song.view.monitor_status.get())  # VER1: unchanged
-        self.wait_for(lambda: "H A R D   T U N E" in stage_texts())
+        self.wait_for(lambda: "1" in stage_texts())
         song.monitor.native.pitch = lambda: (0.0, 0.0, 0.0)  # silent: the period is unknown
         song.toggle_listen(2)
         self.assertIn("지연 최소 19 ms", song.view.monitor_status.get())
@@ -1099,13 +1189,7 @@ class ModeTests(unittest.TestCase):
         takes.refresh()
         self.wait_for(lambda: takes.records)
 
-        def texts(widget):
-            found = [widget.cget("text")] if widget.winfo_class() == "Label" else []
-            for child in widget.winfo_children():
-                found += texts(child)
-            return found
-
-        row = " ".join(texts(takes.rows))
+        row = " ".join(self.row_texts(takes))
         self.assertIn("튠", row)
         self.assertNotIn("하드튠", row)
         song.shutdown()
@@ -1127,13 +1211,7 @@ class ModeTests(unittest.TestCase):
         takes.refresh()
         self.wait_for(lambda: takes.records)
 
-        def texts(widget):
-            found = [widget.cget("text")] if widget.winfo_class() == "Label" else []
-            for child in widget.winfo_children():
-                found += texts(child)
-            return found
-
-        row = " ".join(texts(takes.rows))
+        row = " ".join(self.row_texts(takes))
         self.assertIn("게이트", row)
         self.assertNotIn("튠", row)
         song.shutdown()
@@ -1202,7 +1280,7 @@ class ModeTests(unittest.TestCase):
         song.toggle_listen(ui_app.SELF)
         song.view.key_box.current(10)  # A
         song.view.key_box.event_generate("<<ComboboxSelected>>")
-        self.root.update()
+        self.pump()
         self.assertEqual(song.autotune_key, (9, True))
         self.assertEqual(native.calls[-1], ("tune", 0, (9, True), 3))  # level 0 on mode3, not engine "SELF"
         song.shutdown()
@@ -1216,7 +1294,7 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(str(view.out_of_key_box.cget("state")), "disabled")  # automatic key
         view.key_box.current(5)  # E (minor)
         view.key_box.event_generate("<<ComboboxSelected>>")
-        self.root.update()
+        self.pump()
         self.assertEqual(str(view.out_of_key_box.cget("state")), "normal")
         view.out_of_key_box.invoke()
         self.assertTrue(song.out_of_key)
@@ -1233,7 +1311,7 @@ class ModeTests(unittest.TestCase):
         view.out_of_key_box.invoke()
         view.key_box.current(0)  # automatic: the mode has no key to step out of
         view.key_box.event_generate("<<ComboboxSelected>>")
-        self.root.update()
+        self.pump()
         self.assertEqual(native.calls[-1], ("tune", 1, None, 1))
         self.assertEqual(str(view.out_of_key_box.cget("state")), "disabled")
         song.shutdown()
@@ -1269,11 +1347,8 @@ class ModeTests(unittest.TestCase):
 
     def test_ctrl_i_toggles_self(self):
         song, native = self.listening_song()
-        self.root.deiconify()
-        self.root.focus_force()
-        self.root.update()
-        self.root.event_generate("<Control-KeyPress-i>")
-        self.root.update()
+        self.show()
+        self.key("i")
         self.assertTrue(song.monitor_on)
         self.assertEqual(song.view.listen_buttons[ui_app.SELF].cget("text"), "ON")
         song.shutdown()
@@ -1282,13 +1357,10 @@ class ModeTests(unittest.TestCase):
         song, native = self.listening_song()
         self.assertFalse(hasattr(song.view, "noise_gate_check"))
 
-        def texts(widget):
-            found = [widget.cget("text")] if widget.winfo_class() in ("Label", "Checkbutton") else []
-            for child in widget.winfo_children():
-                found += texts(child)
-            return found
-
-        self.assertNotIn("노이즈 게이트", texts(self.root))
+        texts = [w.text() for w in self.root.findChildren(QLabel)]
+        texts += [w.text() for w in self.root.findChildren(QAbstractButton)]
+        self.assertIn("키 밖 음 허용", texts)  # the search sees the switches
+        self.assertNotIn("노이즈 게이트", texts)
         song.toggle_listen(ui_app.SELF)
         self.assertEqual([c for c in native.calls if c[0] == "gate"], [])
         song.shutdown()
@@ -1326,27 +1398,26 @@ class ModeTests(unittest.TestCase):
         take, takes = self.mr_take(song)
         self.assertIs(takes.audio, song.audio)
         takes.audio = FakeOutput()
-        row = takes.rows.winfo_children()[0]
-        labels = " ".join(w.cget("text") for w in row.winfo_children()[1].winfo_children())
+        labels = " ".join(self.row_texts(takes))
         self.assertIn("MR", labels)
-        with patch("speaking_recorder.ui.song_takes.play_file") as play:
-            row.event_generate("<ButtonRelease-1>")
-            self.root.update()
+        with patch("speaking_recorder.qtui.song_takes.play_file") as play:
+            self.click(takes.row_widgets[0])
         play.assert_not_called()
         mixer = takes.mixer
         self.assertIsNotNone(mixer)
-        self.assertTrue(mixer.window.title().startswith("믹스"))
-        self.wait_for(lambda: mixer.volume_texts["voice"].cget("text") == "100%")
+        self.assertTrue(mixer.window.windowTitle().startswith("믹스"))
+        self.wait_for(lambda: mixer.volume_texts["voice"].text() == "100%")
         mixer.volume_scales["mr"].set(40)
-        mixer.mute_buttons["voice"].invoke()
-        mixer.solo_buttons["mr"].invoke()
+        mixer.mute_buttons["voice"].click()
+        mixer.solo_buttons["mr"].click()
         mixer.sync_scale.set(-25)
-        self.root.update()
+        self.pump()
         self.assertEqual(mixer.mix.settings.gains(), (0.0, 0.4))
-        self.assertEqual(mixer.sync_text.cget("text"), "-25 ms")
-        mixer.play_button.invoke()  # the fake stream plays to the end at once
+        self.assertEqual(mixer.sync_text.text(), "-25 ms")
+        self.assertEqual(mixer.mute_buttons["voice"].property("on"), "true")
+        mixer.play_button.click()  # the fake stream plays to the end at once
         self.assertGreater(len(takes.audio.blocks), 0)
-        self.wait_for(lambda: mixer.play_button.cget("text") == "▶")
+        self.wait_for(lambda: not mixer.play_button.playing)
         mixer.close()
         self.assertIsNone(takes.mixer)
         record = read_mix_record(take)
@@ -1363,13 +1434,15 @@ class ModeTests(unittest.TestCase):
         takes.open_mixer(take)
         mixer = takes.mixer
         destination = take.parent / "take_mix.wav"
-        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(take)):
+        from speaking_recorder.ui.dialogs import filedialog
+
+        with patch.object(filedialog, "asksaveasfilename", return_value=str(take)):
             mixer.export()  # never over the take itself
         self.assertTrue(self.errors)
-        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(destination)):
+        with patch.object(filedialog, "asksaveasfilename", return_value=str(destination)):
             mixer.export()
         self.assertTrue(destination.exists())
-        self.assertIn("take_mix.wav", mixer.status.cget("text"))
+        self.assertIn("take_mix.wav", mixer.status.text())
         self.wait_for(lambda: len(takes.records) == 2)
         song.shutdown()
 
@@ -1378,8 +1451,8 @@ class ModeTests(unittest.TestCase):
 
         song = self.song_app()
         take, takes = self.mr_take(song)
-        with patch("tkinter.messagebox.askyesno", return_value=True), \
-                patch("speaking_recorder.ui.song_takes.recycle_file") as recycle:
+        with patch("speaking_recorder.qtui.dialogs.ask", return_value=True), \
+                patch("speaking_recorder.qtui.song_takes.recycle_file") as recycle:
             takes.delete(take)
         recycled = [call.args[0] for call in recycle.call_args_list]
         self.assertEqual(recycled, [take, backing_track(take), mix_record(take)])
@@ -1420,9 +1493,8 @@ class ModeTests(unittest.TestCase):
         takes = song.view.library
         takes.refresh()
         self.wait_for(lambda: takes.records)
-        with patch("speaking_recorder.ui.song_takes.play_file") as play:
-            takes.rows.winfo_children()[0].event_generate("<ButtonRelease-1>")
-            self.root.update()
+        with patch("speaking_recorder.qtui.song_takes.play_file") as play:
+            self.click(takes.row_widgets[0])
         play.assert_called_once()
         self.assertIsNone(takes.mixer)
         song.shutdown()

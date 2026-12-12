@@ -5,8 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from speaking_recorder.config import APP_NAME, Mode
+
 from .library import LibraryView
-from speaking_recorder.ui.theme import center_window, set_app_icon
+from .tk_theme import center_window, set_app_icon
 
 
 class RecorderView:
