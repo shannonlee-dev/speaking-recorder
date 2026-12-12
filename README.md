@@ -101,9 +101,9 @@ MR이 있는 테이크(목록에 `MR` 표시)를 누르면 믹스 창이 열립�
 Windows Python 3.11 이상(Python Launcher와 Tcl/Tk 포함), .NET 10 SDK, Volume Booster 소스가 필요합니다. 소스 기본 경로는 `%USERPROFILE%\__dev\volume-booster`이며 `VOLUME_BOOSTER_ROOT`로 바꿀 수 있습니다. 프로젝트의 `build.bat`를 실행하면 다음을 순서대로 합니다.
 
 1. `.venv-win`을 만들고 `requirements.txt`를 설치한 뒤 테스트를 실행합니다.
-2. VolumeBooster.ConsoleHost를 게시하고 PyInstaller로 단일 EXE `dist\AudioTower.exe`를 만듭니다.
+2. VolumeBooster.ConsoleHost를 게시하고 PyInstaller로 실행 폴더 `dist\AudioTower`를 만듭니다.
 3. 고지 원문과 ASIO 제외 여부를 검증하고 배포용 `dist\AudioTower-windows.zip`을 만듭니다.
-4. EXE를 `%LOCALAPPDATA%\Programs\AudioTower\`에 설치하고 바탕화면 바로가기를 만듭니다.
+4. 실행 파일과 의존성 폴더를 `%LOCALAPPDATA%\Programs\AudioTower\`에 설치하고 바탕화면 바로가기를 만듭니다.
 
 WSL에서 실행할 때:
 
@@ -111,13 +111,13 @@ WSL에서 실행할 때:
 WIN=$(wslpath -w "$PWD"); cd /mnt/c && cmd.exe /c "$WIN\\build.bat --no-pause"
 ```
 
-앱이 실행 중이면 EXE 복사가 실패합니다. 앱을 닫고 다시 실행하세요.
+업데이트 전에는 앱을 닫아 주세요. 기존 실행 파일은 설치 폴더 아래 previous-로 시작하는 별도 폴더에 보관합니다.
 소스에서 바로 실행하려면 `.venv-win\Scripts\python.exe -m speaking_recorder`를 씁니다.
 
-다른 PC에는 EXE와 .NET 10 x64 런타임이 필요합니다. 바로가기도 만들려면:
+다른 PC에서는 .NET 10 x64 런타임을 설치하고 ZIP 전체를 풀어 주세요. AudioTower.exe와 _internal 폴더를 함께 두면 실행할 때마다 압축을 풀지 않습니다. 바탕화면 바로가기를 만들려면 압축을 푼 위치에서 다음 명령을 실행하세요.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-shortcut.ps1 -ExecutablePath .\AudioTower.exe
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-shortcut.ps1
 ```
 
 녹음 폴더에 전용 아이콘을 붙이려면 `scripts\install-recordings-icon.ps1`을 실행합니다(`-FolderPath`로 다른 폴더 지정).

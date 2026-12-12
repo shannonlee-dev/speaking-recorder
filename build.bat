@@ -21,14 +21,14 @@ dotnet publish "%VOLUME_BOOSTER_ROOT%\src\VolumeBooster.ConsoleHost" -c Release 
 if errorlevel 1 goto failed
 "%SPEAKING_PYTHON%" -m PyInstaller --noconfirm --clean AudioTower.spec
 if not "%errorlevel%"=="0" goto failed
-if not exist "dist\AudioTower.exe" goto failed
+if not exist "dist\AudioTower\AudioTower.exe" goto failed
 "%SPEAKING_PYTHON%" scripts\package_release.py
 if errorlevel 1 goto failed
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install-shortcut.ps1" -ExecutablePath "%~dp0dist\AudioTower.exe"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install-shortcut.ps1" -ExecutablePath "%~dp0dist\AudioTower\AudioTower.exe"
 if errorlevel 1 goto shortcut_error
 echo.
-echo Build succeeded: %~dp0dist\AudioTower.exe
+echo Build succeeded: %~dp0dist\AudioTower\AudioTower.exe
 echo Installed app and desktop shortcut: Audio Tower
 popd
 if /i not "%~1"=="--no-pause" pause

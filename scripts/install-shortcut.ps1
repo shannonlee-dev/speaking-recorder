@@ -1,7 +1,13 @@
 ﻿param(
-    [string]$ExecutablePath = (Join-Path $PSScriptRoot '..\dist\AudioTower.exe')
+    [string]$ExecutablePath
 )
 $ErrorActionPreference = 'Stop'
+if (-not $ExecutablePath) {
+    $ExecutablePath = Join-Path $PSScriptRoot 'AudioTower.exe'
+    if (-not (Test-Path -LiteralPath $ExecutablePath)) {
+        $ExecutablePath = Join-Path $PSScriptRoot '..\dist\AudioTower\AudioTower.exe'
+    }
+}
 if (-not (Test-Path -LiteralPath $ExecutablePath -PathType Leaf)) {
     throw "EXE not found: $ExecutablePath. Run build.bat first."
 }
@@ -12,13 +18,59 @@ if ([string]::IsNullOrWhiteSpace($desktop)) { throw 'Windows Desktop folder coul
 New-Item -ItemType Directory -Force -Path $installDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $desktop | Out-Null
 $destination = Join-Path $installDirectory 'AudioTower.exe'
-Copy-Item -LiteralPath $ExecutablePath -Destination $destination -Force
+$runtime = Join-Path $installDirectory '_internal'
+$source = Join-Path (Split-Path -Parent $ExecutablePath) '_internal'
+if (Get-Process -Name AudioTower -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $destination }) {
+    throw 'Close Audio Tower before updating.'
+}
+# Copy first. A failed transfer from WSL must leave the working installation intact.
+$id = [guid]::NewGuid().ToString('N')
+$stage = Join-Path $installDirectory "stage-$id"
+New-Item -ItemType Directory -Path $stage | Out-Null
+$stagedExe = Join-Path $stage 'AudioTower.exe'
+$stagedRuntime = Join-Path $stage '_internal'
+Copy-Item -LiteralPath $ExecutablePath -Destination $stagedExe
+Copy-Item -LiteralPath $source -Destination $stagedRuntime -Recurse -Force
+foreach ($file in @('PySide6\plugins\platforms\qwindows.dll', 'tune\ta_tune.dll', 'audio\VolumeBooster.ConsoleHost.exe')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $stagedRuntime $file) -PathType Leaf)) {
+        throw "Incomplete runtime: $file"
+    }
+}
+$backupDir = Join-Path $installDirectory "previous-$id"
+$oldExe = Join-Path $backupDir 'AudioTower.exe'
+$oldRuntime = Join-Path $backupDir '_internal'
+if (Test-Path -LiteralPath $destination) {
+    New-Item -ItemType Directory -Path $backupDir | Out-Null
+    Move-Item -LiteralPath $destination -Destination $oldExe
+    Write-Host "Backup: $backupDir"
+} elseif (Test-Path -LiteralPath $runtime) {
+    throw "Unexpected runtime without launcher: $runtime"
+}
+try {
+    if (Test-Path -LiteralPath $runtime) {
+        Move-Item -LiteralPath $runtime -Destination $oldRuntime
+    }
+    Move-Item -LiteralPath $stagedRuntime -Destination $runtime
+    Move-Item -LiteralPath $stagedExe -Destination $destination
+} catch {
+    if (-not (Test-Path -LiteralPath $stagedRuntime)) {
+        Move-Item -LiteralPath $runtime -Destination $stagedRuntime
+    }
+    if (Test-Path -LiteralPath $oldRuntime) {
+        Move-Item -LiteralPath $oldRuntime -Destination $runtime
+    }
+    if (Test-Path -LiteralPath $oldExe) {
+        Move-Item -LiteralPath $oldExe -Destination $destination
+    }
+    throw
+}
+[System.IO.Directory]::Delete($stage)
 $shell = New-Object -ComObject WScript.Shell
 $shortcutPath = Join-Path $desktop 'Audio Tower.lnk'
 $shortcut = $shell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $destination
 $shortcut.WorkingDirectory = $installDirectory
-$iconSource = Join-Path $PSScriptRoot '..\assets\audio-tower.ico'
+$iconSource = Join-Path $runtime 'assets\audio-tower.ico'
 if (Test-Path -LiteralPath $iconSource) {
     # A content-specific path prevents Explorer from reusing an older cached icon.
     $iconHash = (Get-FileHash -LiteralPath $iconSource -Algorithm SHA256).Hash.Substring(0, 12)

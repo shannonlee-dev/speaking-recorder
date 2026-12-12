@@ -1,39 +1,45 @@
-"""Verify bundled notices and non-ASIO audio, then create the release ZIP."""
+"""Validate and ship the same application directory as the desktop installer."""
 
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from PyInstaller.archive.readers import CArchiveReader
 
-
-def main():
-    root = Path(__file__).resolve().parents[1]
-    executable = root / "dist" / "AudioTower.exe"
-    archive = CArchiveReader(str(executable))
-    names = {name.replace("\\", "/"): name for name in archive.toc}
-    if any("asio" in name.lower() for name in names):
-        raise RuntimeError("ASIO DLL found in release executable")
-    if not any("portaudio" in name.lower() and name.endswith(".dll") for name in names):
-        raise RuntimeError("PortAudio DLL missing from release executable")
-    if "tune/ta_tune.dll" not in names:
-        raise RuntimeError("Tune DLL missing from release executable")
-    if "audio/VolumeBooster.ConsoleHost.exe" not in names:
-        raise RuntimeError("Audio host missing from release executable")
+def package(root: Path) -> Path:
+    app = root / "dist/AudioTower"
+    runtime = app / "_internal"
+    files = sorted(path for path in runtime.rglob("*") if path.is_file())
+    if any("asio" in path.name.lower() and path.suffix.lower() == ".dll" for path in files):
+        raise RuntimeError("ASIO DLL found in release")
+    executable = app / "AudioTower.exe"
+    required = ("_sounddevice_data/portaudio-binaries/libportaudio64bit.dll",
+                "tune/ta_tune.dll", "audio/VolumeBooster.ConsoleHost.exe",
+                "PySide6/plugins/platforms/qwindows.dll", "PySide6/Qt6Widgets.dll",
+                "assets/audio-tower.ico", "assets/fonts/Pretendard-Regular.otf")
+    for path in [executable, *(runtime / name for name in required)]:
+        if not path.is_file() or not path.stat().st_size:
+            raise RuntimeError(f"Missing release file: {path}")
     documents = [root / "LICENSE", root / "THIRD_PARTY_NOTICES.md"]
     documents.extend(sorted((root / "licenses").glob("*.txt")))
     for document in documents:
-        name = document.relative_to(root).as_posix()
-        if name not in names:
-            raise RuntimeError(f"Missing bundled notice: {name}")
-        if archive.extract(names[name]) != document.read_bytes():
-            raise RuntimeError(f"Outdated bundled notice: {name}")
-    destination = root / "dist" / "AudioTower-windows.zip"
-    with ZipFile(destination, "w", ZIP_DEFLATED) as bundle:
-        bundle.write(executable, executable.name)
+        name = document.relative_to(root)
+        bundled = runtime / name
+        if not bundled.is_file() or bundled.read_bytes() != document.read_bytes():
+            raise RuntimeError(f"Missing or outdated notice: {name}")
+    destination = root / "dist/AudioTower-windows.zip"
+    temporary = destination.with_suffix(".zip.part")
+    with ZipFile(temporary, "w", ZIP_DEFLATED) as bundle:
+        for path in [executable, *files]:
+            bundle.write(path, path.relative_to(app).as_posix())
         for document in documents:
             bundle.write(document, document.relative_to(root).as_posix())
-    print(f"Verified notices and non-ASIO PortAudio. Release: {destination}")
+        bundle.write(root / "scripts/install-shortcut.ps1", "install-shortcut.ps1")
+    with ZipFile(temporary) as bundle:
+        bad = bundle.testzip()
+        if bad:
+            raise RuntimeError(f"Corrupt release entry: {bad}")
+    temporary.replace(destination)
+    return destination
 
 
 if __name__ == "__main__":
-    main()
+    print("Verified notices and non-ASIO PortAudio. Release:", package(Path(__file__).resolve().parents[1]))

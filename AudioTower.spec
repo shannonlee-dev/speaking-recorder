@@ -35,7 +35,7 @@ a = Analysis(
 # Hooks may discover ASIO as well; filter after Analysis to cover both paths.
 a.binaries = [entry for entry in a.binaries if 'asio' not in entry[0].lower()]
 a.datas = [entry for entry in a.datas if 'asio' not in entry[0].lower()]
-# Qt parts the widgets UI never loads; each one is unpacked on every start of the one-file EXE.
+# Omit plugins the widgets UI never loads.
 # Kept: qwindows (platform), qsvg (stylesheet icons), qico (window icon), qmodernwindowsstyle.
 UNUSED_QT = ('opengl32sw', 'qt6network', 'qtnetwork', 'qdirect2d', 'qoffscreen', 'qminimal',
              'qtiff', 'qwebp', 'qgif', 'qjpeg', 'qicns', 'qtga', 'qwbmp', 'qpdf',
@@ -48,16 +48,13 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name='AudioTower',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    upx_exclude=[],
-    runtime_tmpdir=None,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -66,3 +63,6 @@ exe = EXE(
     entitlements_file=None,
     icon=['assets\\audio-tower.ico'],
 )
+
+# Install dependencies once alongside the launcher instead of unpacking at every launch.
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='AudioTower')
