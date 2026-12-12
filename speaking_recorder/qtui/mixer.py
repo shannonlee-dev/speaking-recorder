@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractButton,
     QDialog,
@@ -140,15 +140,10 @@ class Waveform(QWidget):
     def __init__(self, window, key, scale, parent=None):
         super().__init__(parent)
         self.window, self.key, self.scale = window, key, scale
-        self._peaks = (None, [])  # (columns, peaks)
+        self._wave = None
         self.setMinimumHeight(round(64 * scale))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-    def peaks(self, columns):
-        if self._peaks[0] != columns:
-            self._peaks = (columns, self.window.mix.peaks(self.key, columns))
-        return self._peaks[1]
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -156,19 +151,38 @@ class Waveform(QWidget):
 
     def paintEvent(self, _event):
         s, w, h = self.scale, self.width(), self.height()
+        if w < 4 or h < 4:
+            return
+        ratio = self.devicePixelRatioF()
+        if self._wave is None or self._wave[0] != (w, h, ratio):
+            self._wave = (w, h, ratio), self._render_wave(w, h, ratio)
         p = QPainter(self)
+        p.drawPixmap(0, 0, self._wave[1])
+        inset = round(6 * s)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # Playhead: a paper line.
+        length = self.window.mix.length() or 1
+        x = inset + min(self.window.player.position / length, 1.0) * (w - 2 * inset)
+        p.setPen(QPen(QColor(TEXT), max(1.5, 2 * s)))
+        p.drawLine(QPointF(x, 4 * s), QPointF(x, h - 4 * s))
+        p.end()
+
+    def _render_wave(self, w, h, ratio):
+        """Only the playhead changes between ticks. Cache one raster per track."""
+        s = self.scale
+        pixmap = QPixmap(self.size() * ratio)
+        pixmap.setDevicePixelRatio(ratio)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pixmap)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(BG))
         p.drawRoundedRect(QRectF(0, 0, w, h), 8 * s, 8 * s)
-        if w < 4 or h < 4:
-            p.end()
-            return
         gain = self.window.mix.settings.gains()[0 if self.key == "voice" else 1]
         color = dict((k, c) for k, _, c in TRACKS)[self.key] if gain else FAINT
         step = max(2, round(3 * s))
         inset = round(6 * s)
-        peaks = self.peaks((w - 2 * inset) // step)
+        peaks = self.window.mix.peaks(self.key, max(1, (w - 2 * inset) // step))
         top = max(peaks, default=0.0)
         middle, reach = h / 2, h / 2 - 8 * s
         bars = QPainterPath()
@@ -181,12 +195,8 @@ class Waveform(QWidget):
             bars.addRoundedRect(QRectF(x, middle - half, bar, half * 2), bar / 2, bar / 2)
         p.setBrush(QColor(color))
         p.drawPath(bars)
-        # Playhead: a paper line with a small station at its top.
-        length = self.window.mix.length() or 1
-        x = inset + min(self.window.player.position / length, 1.0) * (w - 2 * inset)
-        p.setPen(QPen(QColor(TEXT), max(1.5, 2 * s)))
-        p.drawLine(QPointF(x, 4 * s), QPointF(x, h - 4 * s))
         p.end()
+        return pixmap
 
 
 class PlayButton(_KeyFocus, QAbstractButton):
@@ -402,8 +412,7 @@ class MixerWindow:
         self.tick_timer = QTimer(window)
         self.tick_timer.setInterval(TICK_MS)
         self.tick_timer.timeout.connect(self.tick)
-        self.tick()
-        self.tick_timer.start()
+        self.show_time()
         window.show()
         window.raise_()
         window.activateWindow()
@@ -460,7 +469,7 @@ class MixerWindow:
     # ---- waveforms and playhead -----------------------------------------------------
     def draw(self, key):
         canvas = self.canvases[key]
-        canvas._peaks = (None, [])  # sync moves the voice on the timeline
+        canvas._wave = None  # sync, mute or solo changed the displayed waveform
         gain = self.mix.settings.gains()[0 if key == "voice" else 1]
         self.audible[key] = bool(gain)
         canvas.update()
@@ -480,6 +489,7 @@ class MixerWindow:
 
     def tick(self):
         if self.player.ended():
+            self.tick_timer.stop()
             self.play_button.set_playing(False)
         self.show_time()
         self.move_playhead()
@@ -488,6 +498,8 @@ class MixerWindow:
     def toggle(self):
         if self.player.playing:
             self.player.pause()
+            self.tick_timer.stop()
+            self.tick()
             self.play_button.set_playing(False)
             return
         try:
@@ -496,6 +508,7 @@ class MixerWindow:
             messagebox.showerror("재생 실패", str(exc), parent=self.window)
             return
         self.play_button.set_playing(True)
+        self.tick_timer.start()
 
     def export(self):
         chosen = filedialog.asksaveasfilename(

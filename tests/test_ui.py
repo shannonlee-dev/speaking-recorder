@@ -1376,6 +1376,7 @@ class ModeTests(unittest.TestCase):
         self.assertIsNotNone(mixer)
         self.assertTrue(mixer.window.windowTitle().startswith("믹스"))
         self.wait_for(lambda: mixer.volume_texts["voice"].text() == "100%")
+        self.assertFalse(mixer.tick_timer.isActive())
         mixer.volume_scales["mr"].set(40)
         mixer.mute_buttons["voice"].click()
         mixer.solo_buttons["mr"].click()
@@ -1386,7 +1387,9 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(mixer.mute_buttons["voice"].property("on"), "true")
         mixer.play_button.click()  # the fake stream plays to the end at once
         self.assertGreater(len(takes.audio.blocks), 0)
+        self.assertTrue(mixer.tick_timer.isActive())
         self.wait_for(lambda: not mixer.play_button.playing)
+        self.assertFalse(mixer.tick_timer.isActive())
         mixer.close()
         self.assertIsNone(takes.mixer)
         record = read_mix_record(take)
